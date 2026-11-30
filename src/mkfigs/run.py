@@ -27,6 +27,8 @@ import sys
 from pathlib import Path
 
 from . import get_mkfigs_version
+from ._paths import SUBMISSION_LOCK
+from ._sources import check_unique_stems, is_external, notebook_path, notebook_stem, write_source
 
 
 def _extract_notebook_error(rendered_path: Path) -> str | None:
@@ -114,9 +116,18 @@ def setup_logging(log_file: Path) -> logging.Logger:
     return logging.getLogger(__name__)
 
 
-def run_notebook(nb: str, esmdir: str, ofol: Path, notebooks_dir: Path) -> bool:
-    """Strip outputs, run via papermill, convert to markdown. Returns True on success."""
-    nb_path = notebooks_dir / f"{nb}.ipynb"
+def run_notebook(
+    nb: str, esmdir: str, ofol: Path, notebooks_dir: Path, repo_root: Path | None = None,
+) -> bool:
+    """Strip outputs, run via papermill, convert to markdown. Returns True on success.
+
+    *nb* is an mkfigs.sh entry: a notebook name in *notebooks_dir*, or a path from
+    *repo_root* such as external/access-om3-paper-1/notebooks/SST (see _sources.py).
+    The notebook runs from its own directory (so it can import the helpers next to
+    it) and its outputs are named after its stem.
+    """
+    nb_path = notebook_path(nb, notebooks_dir, repo_root or notebooks_dir.parent)
+    nb = notebook_stem(nb)
     fixed_path = _fix_kernel(nb_path)
 
     try:
@@ -129,7 +140,7 @@ def run_notebook(nb: str, esmdir: str, ofol: Path, notebooks_dir: Path) -> bool:
                 "-p", "cwd", str(ofol) + "/",
                 "-p", "nbname", f"{nb}.ipynb",
             ],
-            cwd=str(notebooks_dir),
+            cwd=str(nb_path.parent),
         )
     finally:
         fixed_path.unlink(missing_ok=True)
@@ -170,23 +181,64 @@ def main() -> None:
     if not notebooks_env:
         log.error("MKFIGS_NOTEBOOKS env var not set — run via mkfigs.sh")
         sys.exit(1)
-    notebooks = [n for n in notebooks_env.split(":") if n]
+    entries = [n for n in notebooks_env.split(":") if n]
+    try:
+        check_unique_stems(entries)
+    except ValueError as exc:
+        log.error("%s", exc)
+        sys.exit(1)
+    repo_root = Path(args.wfolder)
+    # Outputs, status files and the report all use the notebook's stem.
+    notebooks = [notebook_stem(e) for e in entries]
 
-    succeeded: list[str] = []
-    failed:    list[str] = []
+    # mkfigs.submit runs each notebook in its own job (MKFIGS_SKIP_REPORT=1) and then a
+    # summary job (MKFIGS_REPORT_ONLY=1) that reports on all of them, using the status
+    # files each job leaves in mkmd/status/.
+    if os.environ.get("MKFIGS_REPORT_ONLY") != "1":
+        log.info("")
+        log.info("Running %d notebooks ...", len(notebooks))
+        log.info("")
+        for entry, nb in zip(entries, notebooks):
+            log.info("START  %s", entry)
+            if is_external(entry):  # record where it came from, for the landing page
+                write_source(mdfol, entry, notebook_path(entry, notebooks_dir, repo_root))
+            else:
+                (mdfol / "sources" / f"{nb}.json").unlink(missing_ok=True)
+            ok = run_notebook(entry, esmdir, ofol, notebooks_dir, repo_root)
+            _write_status(mdfol, nb, ok)
+            if ok:
+                log.info("OK     %s", nb)
+            else:
+                log.error("FAILED %s", nb)
 
-    log.info("")
-    log.info("Running %d notebooks ...", len(notebooks))
-    log.info("")
-    for nb in notebooks:
-        log.info("START  %s", nb)
-        ok = run_notebook(nb, esmdir, ofol, notebooks_dir)
-        if ok:
-            succeeded.append(nb)
-            log.info("OK     %s", nb)
-        else:
-            failed.append(nb)
-            log.error("FAILED %s", nb)
+    if os.environ.get("MKFIGS_SKIP_REPORT") == "1":
+        return
+    _report(notebooks, ofol, mdfol, log)
+    _print_next_steps(Path(args.wfolder), notebooks_dir)
+    if os.environ.get("MKFIGS_REPORT_ONLY") == "1" and os.environ.get("MKFIGS_RELEASE_SUBMISSION_LOCK") == "1":
+        (ofol / SUBMISSION_LOCK).rmdir()
+
+
+def _write_status(mdfol: Path, nb: str, ok: bool) -> None:
+    """Record one notebook's result as mkmd/status/<nb>.txt ("OK" or "FAILED")."""
+    status_dir = mdfol / "status"
+    status_dir.mkdir(parents=True, exist_ok=True)
+    (status_dir / f"{nb}.txt").write_text("OK\n" if ok else "FAILED\n")
+
+
+def _read_status(mdfol: Path, nb: str) -> str:
+    """Return "OK", "FAILED", or "NOT RUN" (no status file, e.g. its job was killed)."""
+    try:
+        return (mdfol / "status" / f"{nb}.txt").read_text().strip() or "NOT RUN"
+    except FileNotFoundError:
+        return "NOT RUN"
+
+
+def _report(notebooks: list[str], ofol: Path, mdfol: Path, log: logging.Logger) -> None:
+    """Log which notebooks succeeded or failed and write mkfigs_errors.log for the failures."""
+    status = {nb: _read_status(mdfol, nb) for nb in notebooks}
+    succeeded = [nb for nb in notebooks if status[nb] == "OK"]
+    failed    = [nb for nb in notebooks if status[nb] != "OK"]
 
     log.info("")
     log.info("=" * 56)
@@ -207,12 +259,13 @@ def main() -> None:
                 ef.write(f"{'=' * 56}\n")
                 ef.write(f"FAILED: {nb}\n")
                 ef.write(f"{'=' * 56}\n")
+                if status[nb] == "NOT RUN":
+                    ef.write("(no result recorded: the notebook's job did not finish, e.g. walltime or memory)\n\n")
+                    continue
                 error = _extract_notebook_error(rendered)
                 ef.write(error + "\n" if error else "(no error output found in rendered notebook)\n")
                 ef.write("\n")
         log.error("Error details: %s", errors_log)
-
-    _print_next_steps(Path(args.wfolder), notebooks_dir)
 
 def _print_next_steps(wfolder: Path, notebooks_dir: Path) -> None:
     """Print the login-node commands to run after the batch job."""

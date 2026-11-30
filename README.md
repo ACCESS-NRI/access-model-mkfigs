@@ -90,6 +90,24 @@ export PYTHONPATH="$(git rev-parse --show-toplevel)/external/access-model-mkfigs
    qsub mkfigs.sh              # submit from this directory: mkfigs.sh finds the repo root from here
    ```
 
+   Or, to finish sooner, run each notebook as its own PBS job (same `#PBS` settings from `mkfigs.sh`,
+   about the same SU cost; the run takes as long as the slowest notebook instead of all of them added up):
+
+   ```bash
+   python3 -m mkfigs.submit --dry-run   # print the qsub commands
+   python3 -m mkfigs.submit             # every notebook in the array (or name some: ... submit SST MLD)
+   ```
+
+   This needs the login-node environment below and a `mkfigs.sh` that keeps a notebook list passed in
+   with `qsub -v`, i.e. `MKFIGS_NOTEBOOKS="${MKFIGS_NOTEBOOKS:-...}"`. A small summary job runs after the
+   others and writes the usual summary and `mkfigs_errors.log`; read `mk_summary.o*` instead of `mkfigs.sh.o*`.
+
+   Submit again for the same experiment from this directory once the summary finishes. The notebooks
+   and summary share `mkfigs_output_<ENAME>/`, so keep direct `qsub mkfigs.sh` runs separate as well.
+   The summary removes the lock automatically. If an interrupted submission or a cancelled
+   summary leaves the lock behind, confirm that all jobs from that submission have stopped,
+   then remove the empty directory with `rmdir mkfigs_output_<ENAME>/.mkfigs-submit.lock` and retry.
+
    **The job exits 0 even if some notebooks failed**, so read the results. The log files are in
    `mkfigs_output_<ENAME>/mkmd/` (not next to the notebooks):
 
@@ -300,6 +318,32 @@ these `export` lines from `mkfigs.sh` on the login node, so there is nothing ext
 `pushit` regenerates the top of `documentation/docs/pages/index.md` (heading, repo link, authors) on
 every run. To keep hand-written text there, such as a list of tracking issues, wrap it in
 `<!-- preamble-extra -->` ... `<!-- /preamble-extra -->` above the `<!-- experiments -->` anchor.
+
+### Notebooks from another repo (git submodule)
+
+A paper repo can also run another repo's notebooks against its own experiment, e.g.
+`access-cm3-paper-1` runs `access-om3-paper-1`'s ocean notebooks, included as a git submodule at
+`external/access-om3-paper-1`. In `mkfigs.sh`, next to the usual `array`:
+
+```bash
+om3_dir=external/access-om3-paper-1/notebooks   # from the repo root
+om3_array=(
+    SST
+)
+printf -v _all_notebooks '%s:' "${array[@]}" "${om3_array[@]/#/${om3_dir}/}"
+MKFIGS_NOTEBOOKS="${MKFIGS_NOTEBOOKS:-${_all_notebooks%:}}"
+```
+
+Any `<name>_array` with a matching `<name>_dir` works. Clone with `--recurse-submodules` (the
+submodule's own `external/access-model-mkfigs` is needed by its notebooks). Then:
+
+- each such notebook runs from its own directory (so it imports the helpers next to it) and its outputs go to the
+  usual `mkfigs_output_<ENAME>/` under its name, so names must be unique across all the arrays;
+- `pushit` never writes into the submodule: the notebook as run (outputs stripped) goes to
+  `<mkfigs.sh dir>/<repo>/<name>.ipynb`, e.g. `notebooks/polished-python/access-om3-paper-1/SST.ipynb`, and is in the
+  printed `git add` for the `eval-<ENAME>` commit;
+- the landing page gets a **Source** column: the upstream notebook at the commit that ran, and the as-run copy. Repos
+  without such notebooks (e.g. `access-om3-paper-1` itself) get exactly the same page as before.
 
 ## Testing
 
