@@ -137,7 +137,7 @@ def parse_mkfigs_sh() -> tuple[str, str, list[str]]:
             # matching how bash itself treats '#' after whitespace in the array.
             stripped = raw.split("#", 1)[0].strip()
             if stripped:
-                items.append(stripped)
+                items.extend(stripped.split())
         return items
 
     # Find the arrays in the script with its comments removed, as bash reads it: a ')' in a
