@@ -172,7 +172,9 @@ def write_recipe_page(
     """Write ``recipes/<stem>.md``: where the figures came from, the tool versions and the recipe that made them.
 
     *provenance_url* links the provenance zip (its Figshare URL; without one, the local assets path the preview uses).
-    The body is wrapped in a Jinja raw block because the docs build renders Markdown through mkdocs-macros.
+    The body is wrapped in a Jinja raw block for sites that render Markdown through mkdocs-macros (OM3 does).
+    The raw tags sit inside HTML comments: macros strips the tags and leaves empty comments; a site without
+    macros (CM3) gets plain comments, which Markdown hides.
     """
     info = read_marker(ofol, stem) or {}
     src = info.get("source") or {}
@@ -180,7 +182,7 @@ def write_recipe_page(
     body = filled.read_text() if filled.is_file() else "# resolved recipe not found in the run output\n"
     fence = _fence(body)
     lines = [
-        "{% raw %}",
+        "<!-- {% raw %} -->",
         f"# {stem}",
         "",
         f"ESMValTool recipe that produced the figures for experiment **{ename}**. [Back to the figures](../{stem}.md).",
@@ -230,7 +232,7 @@ def write_recipe_page(
         body.rstrip("\n"),
         fence,
         "",
-        "{% endraw %}",
+        "<!-- {% endraw %} -->",
         "",
     ]
     dest_md.parent.mkdir(parents=True, exist_ok=True)

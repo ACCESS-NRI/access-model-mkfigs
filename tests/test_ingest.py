@@ -126,7 +126,7 @@ def test_write_recipe_page_embeds_the_recipe_safely(tmp_path):
     recipes.filled_recipe_path(ofol, "demo").write_text("note: |\n  ```\n  {{ not_jinja }}\n  ```\n")
     page = recipes.write_recipe_page(ofol, "demo", tmp_path / "pages" / "recipes" / "demo.md", ENAME)
     text = page.read_text()
-    assert text.startswith("{% raw %}") and text.rstrip().endswith("{% endraw %}")
+    assert text.startswith("<!-- {% raw %} -->") and text.rstrip().endswith("<!-- {% endraw %} -->")
     assert "````yaml" in text and "| ESMValTool | 2.15.0 |" in text and "| ESMValTool exit status | 0 (passed) |" in text
     assert "[Back to the figures](../demo.md)" in text and "*CM3 · Demo*" in text
     assert f"(/assets/experiments/{ENAME}/demo_provenance.zip)" in text
