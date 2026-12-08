@@ -100,8 +100,9 @@ def refresh(repo, nbdir, ename, preview_dir):
     print(*re.findall(r"^ +OK: .*$", r.stdout, re.M)[:1])
     (pdocs / "docs/assets/experiments" / ename).mkdir(parents=True, exist_ok=True)
     (pdocs / exp / "notebooks").mkdir(parents=True, exist_ok=True)
-    for png in (out / "mkmd").glob("*.png"):
-        newer(png, pdocs / "docs/assets/experiments" / ename / png.name)
+    # PNGs, and ESMValTool recipes' provenance zips (mkfigs.ingest), go where a Figshare upload would serve them from.
+    for f in [*(out / "mkmd").glob("*.png"), *(out / "mkmd").glob("*_provenance.zip")]:
+        newer(f, pdocs / "docs/assets/experiments" / ename / f.name)
     for nb in out.glob("*_rendered.ipynb"):
         name = nb.name.removesuffix("_rendered.ipynb")
         if (pdocs / exp / f"{name}.md").exists():  # only notebooks pushit accepted

@@ -216,6 +216,7 @@ missing from this render, which usually means `mkfigs.restore` was skipped.
 | `mkfigs.pushit --skip-figshare` | Update the docs site only, no upload. |
 | `mkfigs.pushit --check-figshare-integrity [--fix-duplicates]` | Before publishing: check every upload is complete and not duplicated. `--fix-duplicates` removes duplicates that are safe to remove. |
 | `mkfigs.pushit --check-figshare-upload` | After publishing: check the public links work and print the `git` commands. |
+| `mkfigs.ingest --studio-block DIR` or `--run-dir DIR` | Bring ESMValTool recipe runs made elsewhere into `mkfigs_output_<ENAME>/` for `pushit` (see [ESMValTool recipes run elsewhere](#esmvaltool-recipes-run-elsewhere)). |
 | `mkfigs.restore [--force]` | Download previously published notebooks so you can add to an experiment. `--force` downloads again even if present. |
 | `--ename E` (`pushit`, `restore`) | Use a different experiment name from the one in `mkfigs.sh`. |
 
@@ -344,6 +345,46 @@ submodule's own `external/access-model-mkfigs` is needed by its notebooks). Then
   printed `git add` for the `eval-<ENAME>` commit;
 - the landing page gets a **Source** column: the upstream notebook at the commit that ran, and the as-run copy. Repos
   without such notebooks (e.g. `access-om3-paper-1` itself) get exactly the same page as before.
+
+## ESMValTool recipes run elsewhere
+
+ESMValTool recipes are run outside mkfigs, e.g. with ESMValTool Studio on ARE, and their figures are
+published next to the notebooks' figures. `mkfigs.ingest` copies what the website needs from each run
+into `mkfigs_output_<ENAME>/`; `pushit` then publishes it with the notebooks, as usual. Run both from the
+directory with `mkfigs.sh`, in the login-node environment:
+
+```bash
+# an ESMValTool Studio block: studio-result.json lists the recipes and whether each passed
+python3 -m mkfigs.ingest --studio-block /g/data/zv30/esmvaltool-results/studio-6e1942970b0f12e6
+# or plain ESMValTool output: a <recipe>_<YYYYMMDD_HHMMSS>/ run directory, or a folder holding them
+python3 -m mkfigs.ingest --run-dir /path/to/output/recipe_example_20261204_083319
+python3 -m mkfigs.pushit --dry-run
+```
+
+`--ename` picks another experiment than `ENAME` in `mkfigs.sh` (pass it to `pushit` too); `--recipe STEM`
+(repeatable) takes only some recipes. Ingesting a recipe again replaces its earlier copy.
+
+- **What is copied.** For a recipe that passed (ESMValTool exited 0) with plots: its PNGs, with the captions
+  the diagnostics recorded; ESMValTool's filled recipe; and a small `<recipe>_provenance.zip` holding the
+  run's recipes, main log, per-plot `*_provenance.xml` and `*_citation.bibtex`, and the diagnostic source
+  code when the Studio block has it. ESMValTool's `preproc/` and `work/` data are never copied (for the
+  CM3 examples they are about 96% of the 33 GB). A recipe that failed, or has no output, gets only a
+  marker file: the landing page lists it as failed / not run, without figures.
+- **On the website.** Recipes get their own **ESMValTool recipes** section on the landing page and
+  group in the nav. Each has a figures page and a recipe page (where it ran, tool versions, diagnostic
+  scripts with their hashes, a link to the provenance zip and the filled recipe). Set
+  `RECIPE_CATEGORIES` in `mkfigs_issues.py` (sub-heading: list of recipe stems) to split the section
+  into sub-groups. `pushit` uploads the PNGs and the zip to the experiment's Figshare article.
+- **Later renders.** Recipe pages stay in the docs tree of the `eval-<ENAME>` branch, so a later render
+  keeps them as *earlier run* without ingesting them again.
+- **Names.** A recipe's page is named after its file (`enso/recipe_enso_feedback.yml` gives
+  `recipe_enso_feedback`), so names must be unique, and differ from the notebooks' names. Plain runs of a
+  file called `recipe.yml` (Studio's own naming) have no usable name: ingest their Studio block instead.
+
+The output follows a small contract (see `mkfigs/recipes.py`): `<recipe>_recipe_run.json` (a marker with
+`status`/`returncode`, versions and source), `<recipe>_recipe_filled.yml`, and `mkmd/<recipe>_NN.png`,
+`mkmd/<recipe>.md`, `mkmd/<recipe>_provenance.zip`. Anything that writes these, e.g. a future step that
+runs ESMValTool itself from `mkfigs.sh`, is published by `pushit` the same way.
 
 ## Testing
 
