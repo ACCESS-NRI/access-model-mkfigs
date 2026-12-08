@@ -1,0 +1,381 @@
+"""Bringing ESMValTool runs made elsewhere into mkfigs (mkfigs.ingest, mkfigs.recipes) and publishing them (pushit).
+
+The fake run directories and ESMValTool Studio block copy the layout of the shared CM3 examples on Gadi
+(/g/data/zv30/esmvaltool-results, ESMValTool 2.15, Studio format esmval-studio-evaluation-v1), checked 2026-12-08.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+import yaml
+
+from mkfigs import ingest, pushit, recipes
+
+from .conftest import make_png, make_rendered_notebook
+
+ENAME = "test_experiment_01"
+
+MAIN_LOG = """\
+INFO    [1519332] Package versions
+INFO    [1519332] ----------------
+INFO    [1519332] ESMValCore: 2.15.0
+INFO    [1519332] access_moppy: 1.8.5
+INFO    [1519332] ESMValTool: 2.15.0
+INFO    [1519332] ----------------
+INFO    [1519332] Reading configuration files from:
+"""
+
+PROVENANCE = """<?xml version='1.0' encoding='UTF-8'?>
+<prov:document xmlns:prov="http://www.w3.org/ns/prov#" xmlns:attribute="https://www.esmvaltool.org/attribute">
+  <prov:entity prov:id="file:/scratch/x/plot.png">
+    <attribute:caption>{caption}</attribute:caption>
+  </prov:entity>
+</prov:document>
+"""
+
+
+def make_run_dir(parent: Path, name="recipe", stamp="20261204_083319", plots=("diag/script/png/fig_a.png",),
+                 success=True, caption="Zonal  structure\n of SST.") -> Path:
+    """A fake ESMValTool run directory: plots with provenance, run/ with logs and the filled recipe, a preproc file."""
+    run_dir = parent / f"{name}_{stamp}"
+    for rel in plots:
+        png = run_dir / "plots" / rel
+        png.parent.mkdir(parents=True, exist_ok=True)
+        make_png(png)
+        if caption:
+            png.with_name(f"{png.stem}_provenance.xml").write_text(PROVENANCE.format(caption=caption))
+        png.with_name(f"{png.stem}_citation.bibtex").write_text("@misc{x}\n")
+    (run_dir / "run").mkdir(parents=True, exist_ok=True)
+    (run_dir / "run" / f"{name}.yml").write_text("documentation:\n  title: Demo\n")
+    (run_dir / "run" / f"{name}_filled.yml").write_text("documentation:\n  title: Demo (filled)\n")
+    (run_dir / "run" / "main_log.txt").write_text(MAIN_LOG + ("INFO    Run was successful\n" if success else "ERROR boom\n"))
+    (run_dir / "preproc" / "diag").mkdir(parents=True)
+    (run_dir / "preproc" / "diag" / "big.nc").write_bytes(b"0" * 100)
+    return run_dir
+
+
+def make_studio_block(root: Path) -> Path:
+    """A Studio block with a passed recipe (2 plots + diagnostic source), a failed one and an unknown one."""
+    block = root / "studio-abc123"
+    items = [
+        {"path": "enso/recipe_enso_demo.yml", "title": "demo", "status": "passed", "has_outputs": True},
+        {"path": "cm3/ocean/recipe_bad.yml", "title": "bad", "status": "failed", "has_outputs": True},
+        {"path": "cm3/ocean/recipe_missing.yml", "title": "missing", "status": "unknown", "has_outputs": False},
+    ]
+    block.mkdir(parents=True)
+    (block / "studio-result.json").write_text(json.dumps({
+        "format": "esmval-studio-evaluation-v1", "id": "abc123", "title": "CM3 · Demo",
+        "description": f"Experiment: {ENAME}. Demo block.", "release_label": "Demo · December",
+        "evaluated_at": "2026-12-07T04:50:09+00:00", "published_at": "2026-12-08T03:56:38+00:00",
+        "published_by": "someone", "items": items,
+    }))
+    out0 = block / "items" / "0" / "output"
+    make_run_dir(out0, plots=("m/plot_script/png/ACCESS-CM3_09pattern.png", "m/plot_script/png/ACCESS-CM3_10lifecycle.png"))
+    ds = out0 / "diagnostic-source"
+    (ds / "custom").mkdir(parents=True)
+    (ds / "custom" / "diag.py").write_text("print('diag')\n")
+    (ds / "scripts.json").write_text(json.dumps({"scripts": [
+        {"diagnostic": "m", "task": "plot_script", "source": "custom/diag.py", "sha256": "ab" * 32}]}))
+    make_run_dir(block / "items" / "1" / "output", plots=("x/png/partial.png",), success=False)
+    return block
+
+
+# ---------------------------------------------------------------------------
+# recipes helpers
+# ---------------------------------------------------------------------------
+
+def test_find_run_dir_accepts_the_run_dir_or_its_parent_and_picks_the_newest(tmp_path):
+    old = make_run_dir(tmp_path, stamp="20261101_000000")
+    new = make_run_dir(tmp_path, stamp="20261204_083319")
+    (tmp_path / "not_a_run_20261205_000000").mkdir()  # no run/
+    assert recipes.find_run_dir(tmp_path) == new
+    assert recipes.find_run_dir(old) == old
+    assert recipes.find_run_dir(tmp_path / "nowhere") is None
+    assert recipes.run_finished(new) == "2026-12-04 08:33 UTC"
+
+
+def test_versions_and_captions_come_from_the_run(tmp_path):
+    run_dir = make_run_dir(tmp_path)
+    assert recipes.versions_from_log(run_dir) == {"ESMValCore": "2.15.0", "access_moppy": "1.8.5", "ESMValTool": "2.15.0"}
+    png = next((run_dir / "plots").rglob("*.png"))
+    assert recipes.plot_caption(png) == "Zonal structure of SST."
+    png.with_name(f"{png.stem}_provenance.xml").write_text("<not xml")
+    assert recipes.plot_caption(png) is None
+
+
+def test_marker_status_also_reads_returncode_only_markers():
+    assert recipes.marker_status(None) is None
+    assert recipes.marker_status({"returncode": 0}) == recipes.PASSED
+    assert recipes.marker_status({"returncode": 2}) == recipes.FAILED
+    assert recipes.marker_status({"returncode": None}) == recipes.UNKNOWN
+    assert recipes.marker_status({"status": "failed", "returncode": 0}) == recipes.FAILED
+
+
+def test_write_recipe_page_embeds_the_recipe_safely(tmp_path):
+    ofol = tmp_path / f"mkfigs_output_{ENAME}"
+    ofol.mkdir()
+    recipes.write_marker(ofol, "demo", {"status": "passed", "versions": {"ESMValTool": "2.15.0"},
+                                        "provenance_zip": "demo_provenance.zip",
+                                        "source": {"recipe_path": "enso/demo.yml", "block_title": "CM3 · Demo"}})
+    # a recipe containing a code fence and Jinja-looking text must neither break the page nor be rendered
+    recipes.filled_recipe_path(ofol, "demo").write_text("note: |\n  ```\n  {{ not_jinja }}\n  ```\n")
+    page = recipes.write_recipe_page(ofol, "demo", tmp_path / "pages" / "recipes" / "demo.md", ENAME)
+    text = page.read_text()
+    assert text.startswith("<!-- {% raw %} -->") and text.rstrip().endswith("<!-- {% endraw %} -->")
+    assert "````yaml" in text and "| ESMValTool | 2.15.0 |" in text and "| ESMValTool exit status | 0 (passed) |" in text
+    assert "[Back to the figures](../demo.md)" in text and "*CM3 · Demo*" in text
+    assert f"(/assets/experiments/{ENAME}/demo_provenance.zip)" in text
+    body = text.split("````yaml\n")[1].split("\n````")[0]
+    assert yaml.safe_load(body)["note"].startswith("```")
+    url = "https://ndownloader.figshare.com/files/123"
+    assert f"({url})" in recipes.write_recipe_page(ofol, "demo", page, ENAME, provenance_url=url).read_text()
+
+
+# ---------------------------------------------------------------------------
+# mkfigs.ingest
+# ---------------------------------------------------------------------------
+
+def _ingest(repo: Path, *args: str) -> int:
+    with patch("mkfigs.ingest.find_notebooks_dir", return_value=repo / "notebooks"):
+        return ingest.main(list(args))
+
+
+def test_ingest_studio_block(fake_paper_repo, tmp_path, capsys):
+    block = make_studio_block(tmp_path / "shared")
+    assert _ingest(fake_paper_repo, "--studio-block", str(block)) == 0
+    ofol = fake_paper_repo / "notebooks" / f"mkfigs_output_{ENAME}"   # ENAME read from mkfigs.sh
+    mkmd = ofol / "mkmd"
+    out = capsys.readouterr().out
+    assert "PASSED (2 plots)" in out and "1 failed, 1 passed, 1 unknown" in out
+
+    # passed: PNGs, page with captions, filled recipe, marker, provenance zip (no data)
+    assert sorted(p.name for p in mkmd.glob("*.png")) == ["recipe_enso_demo_01.png", "recipe_enso_demo_02.png"]
+    md = (mkmd / "recipe_enso_demo.md").read_text()
+    assert "produced by ESMValTool recipe `enso/recipe_enso_demo.yml` (ESMValTool Studio block *CM3 · Demo*)" in md
+    assert "## m/plot_script/ACCESS-CM3_09pattern" in md and "Caption: Zonal structure of SST." in md
+    assert f"(/assets/experiments/{ENAME}/recipe_enso_demo_02.png)" in md
+    assert "Demo (filled)" in recipes.filled_recipe_path(ofol, "recipe_enso_demo").read_text()
+    info = recipes.read_marker(ofol, "recipe_enso_demo")
+    assert info["status"] == "passed" and info["returncode"] == 0 and info["n_plots"] == 2
+    assert info["versions"]["ESMValTool"] == "2.15.0" and info["finished"] == "2026-12-04 08:33 UTC"
+    assert info["source"]["block_title"] == "CM3 · Demo" and "published_by" not in info["source"]
+    assert info["diagnostic_scripts"][0]["source"] == "custom/diag.py"
+    with zipfile.ZipFile(mkmd / info["provenance_zip"]) as zf:
+        names = set(zf.namelist())
+    assert {"run/recipe_filled.yml", "run/recipe.yml", "run/main_log.txt", "diagnostic-source/custom/diag.py",
+            "plots/m/plot_script/png/ACCESS-CM3_09pattern_provenance.xml",
+            "plots/m/plot_script/png/ACCESS-CM3_10lifecycle_citation.bibtex"} <= names
+    assert not any(n.endswith((".nc", ".png")) for n in names)
+
+    # failed (even with a plot on disk) and unknown: a marker only
+    for stem, status in (("recipe_bad", "failed"), ("recipe_missing", "unknown")):
+        assert recipes.read_marker(ofol, stem)["status"] == status
+        assert not (mkmd / f"{stem}.md").exists() and not list(mkmd.glob(f"{stem}_*"))
+
+
+def test_reingesting_replaces_earlier_output_and_only_selected_recipes(fake_paper_repo, tmp_path):
+    block = make_studio_block(tmp_path / "shared")
+    _ingest(fake_paper_repo, "--studio-block", str(block))
+    mkmd = fake_paper_repo / "notebooks" / f"mkfigs_output_{ENAME}" / "mkmd"
+    make_png(mkmd / "recipe_enso_demo_03.png")  # left over from a bigger earlier run
+    make_png(mkmd / "recipe_enso_demo_extra_01.png")  # another recipe's, must survive
+    _ingest(fake_paper_repo, "--studio-block", str(block), "--recipe", "recipe_enso_demo")
+    assert not (mkmd / "recipe_enso_demo_03.png").exists() and (mkmd / "recipe_enso_demo_extra_01.png").exists()
+    assert (mkmd / "recipe_enso_demo.md").read_text().count("\n## ") == 2
+    with pytest.raises(SystemExit, match="not in this input: nope"):
+        _ingest(fake_paper_repo, "--studio-block", str(block), "--recipe", "nope")
+
+
+def test_ingest_plain_run_dirs(fake_paper_repo, tmp_path):
+    ok = make_run_dir(tmp_path / "a", name="recipe_ok")
+    bad = make_run_dir(tmp_path / "b", name="recipe_bad", success=False)
+    _ingest(fake_paper_repo, "--run-dir", str(ok.parent), "--run-dir", str(bad), "--ename", "other_exp")
+    ofol = fake_paper_repo / "notebooks" / "mkfigs_output_other_exp"
+    assert recipes.read_marker(ofol, "recipe_ok")["status"] == "passed"
+    assert recipes.read_marker(ofol, "recipe_bad")["status"] == "failed"
+    assert (ofol / "mkmd" / "recipe_ok_01.png").exists()
+    with pytest.raises(SystemExit, match="no ESMValTool run directory"):
+        _ingest(fake_paper_repo, "--run-dir", str(tmp_path / "empty"))
+    with pytest.raises(SystemExit, match="use --studio-block|with --studio-block"):
+        _ingest(fake_paper_repo, "--run-dir", str(make_run_dir(tmp_path / "c")))  # named recipe_<ts>
+
+
+def test_ingest_refuses_two_recipes_with_the_same_page_name(fake_paper_repo, tmp_path):
+    run_a = make_run_dir(tmp_path / "a", name="recipe_same")
+    run_b = make_run_dir(tmp_path / "b", name="recipe_same")
+    with pytest.raises(SystemExit, match="same page name: recipe_same"):
+        _ingest(fake_paper_repo, "--run-dir", str(run_a), "--run-dir", str(run_b))
+
+
+# ---------------------------------------------------------------------------
+# pushit with ingested recipes
+# ---------------------------------------------------------------------------
+
+def _run_pushit(args):
+    with patch.object(sys, "argv", ["mkfigs-pushit", *args]), patch.object(pushit.subprocess, "run") as mock_run:
+        pushit.main()
+    return mock_run
+
+
+def _notebook_output(repo: Path) -> Path:
+    ofol = repo / "notebooks" / f"mkfigs_output_{ENAME}"
+    (ofol / "mkmd").mkdir(parents=True, exist_ok=True)
+    make_rendered_notebook(ofol / "SST_rendered.ipynb")
+    make_png(ofol / "mkmd" / "SST_01.png")
+    (ofol / "mkmd" / "SST.md").write_text("# SST\n")
+    return ofol
+
+
+def _nav(repo: Path) -> dict:
+    nav = yaml.safe_load((repo / "documentation" / "mkdocs.yml").read_text())["nav"]
+    return {next(iter(i)): i[next(iter(i))] for i in nav[1:]}
+
+
+def _recipe_nav(stem: str) -> dict:
+    return {stem: [{"Summary": f"pages/experiments/{ENAME}/{stem}.md"},
+                   {"Recipe": f"pages/experiments/{ENAME}/recipes/{stem}.md"}]}
+
+
+def test_pushit_publishes_ingested_recipes_alongside_notebooks(patch_repo_paths, tmp_path):
+    repo = patch_repo_paths
+    _notebook_output(repo)
+    _ingest(repo, "--studio-block", str(make_studio_block(tmp_path / "shared")))
+
+    mock_run = _run_pushit(["--skip-figshare"])
+
+    docs = repo / "documentation" / "docs" / "pages"
+    exp = docs / "experiments" / ENAME
+    assert (exp / "recipe_enso_demo.md").exists() and (exp / "SST.md").exists()
+    page = (exp / "recipes" / "recipe_enso_demo.md").read_text()
+    assert "Demo (filled)" in page and "CM3 · Demo" in page
+    assert not (exp / "recipes" / "recipe_bad.md").exists() and not (exp / "recipe_bad.md").exists()
+    assert not (repo / "notebooks" / "recipe_enso_demo.ipynb").exists()
+    cleared = [c.args[0][-1] for c in mock_run.call_args_list if "--clear-output" in c.args[0]]
+    assert cleared == [str(repo / "notebooks" / "SST.ipynb")]
+    # recipes are not notebooks: RTD must never try to download one as <stem>.ipynb
+    assert not {"recipe_enso_demo", "recipe_bad"} & set(json.loads((exp / "notebooks_urls.json").read_text()))
+
+    nav = _nav(repo)
+    assert list(nav)[-1] == pushit.RECIPES_CATEGORY and "recipe_enso_demo" not in nav
+    assert nav[pushit.RECIPES_CATEGORY] == [_recipe_nav("recipe_enso_demo")]
+    assert nav["SST"][1] == {"Notebook": f"pages/experiments/{ENAME}/notebooks/SST.ipynb"}
+
+    index = (docs / "index.md").read_text()
+    assert "| Notebook / recipe |" in index and "Notebooks / recipes run" in index
+    assert f"[Recipe](experiments/{ENAME}/recipes/recipe_enso_demo.md)" in index
+    assert f"[Notebook](experiments/{ENAME}/notebooks/SST/)" in index
+    recipes_at = index.index(f"### {pushit.RECIPES_CATEGORY}")
+    assert index.index("`SST`") < recipes_at < index.index("`recipe_enso_demo`")
+    assert "| `recipe_bad` | ❌ No |" in index and "| `recipe_missing` | ⏭ Not run |" in index
+
+
+def test_pushit_uploads_recipe_pngs_and_zip_and_links_the_zip(patch_repo_paths, tmp_path, figshare_token):
+    repo = patch_repo_paths
+    _ingest(repo, "--studio-block", str(make_studio_block(tmp_path / "shared")))
+    url = "https://ndownloader.figshare.com/files/42"
+    with patch.object(pushit, "upload_figshare_for_notebook", return_value=None) as up, \
+         patch.object(pushit.FigshareUploader, "upload", return_value=url) as up_zip, \
+         patch.object(pushit, "_get_figshare_article_url", return_value=None):
+        _run_pushit([])
+    assert [(c.args[3], c.kwargs["is_recipe"]) for c in up.call_args_list] == [("recipe_enso_demo", True)]
+    assert Path(up_zip.call_args.args[0]).name == "recipe_enso_demo_provenance.zip"
+    page = repo / "documentation" / "docs" / "pages" / "experiments" / ENAME / "recipes" / "recipe_enso_demo.md"
+    assert f"[recipe_enso_demo_provenance.zip]({url})" in page.read_text()
+
+
+def test_recipe_without_a_new_run_stays_listed_as_previously_committed(patch_repo_paths):
+    repo = patch_repo_paths
+    _notebook_output(repo)
+    page = repo / "documentation" / "docs" / "pages" / "experiments" / ENAME / "recipes" / "demo.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("committed earlier\n")
+
+    _run_pushit(["--skip-figshare"])
+
+    index = (repo / "documentation" / "docs" / "pages" / "index.md").read_text()
+    assert "| `demo` | ✅ Yes (earlier run) |" in index
+    nav = yaml.safe_load((repo / "documentation" / "mkdocs.yml").read_text())["nav"]
+    assert {pushit.RECIPES_CATEGORY: [_recipe_nav("demo")]} in nav
+    assert page.read_text() == "committed earlier\n"
+
+
+def test_notebook_only_repos_are_unchanged(patch_repo_paths):
+    repo = patch_repo_paths
+    _notebook_output(repo)
+    _run_pushit(["--skip-figshare"])
+    index = (repo / "documentation" / "docs" / "pages" / "index.md").read_text()
+    assert "| Notebook |" in index and "Notebook / recipe" not in index and "[Recipe]" not in index
+    assert pushit.RECIPES_CATEGORY not in _nav(repo)
+
+
+def test_recipes_get_their_own_section_before_miscellaneous():
+    from datetime import datetime, timezone
+    cats = {"Sea ice": ["SeaIce_area"], "Miscellaneous": ["odd"]}
+    _, md = pushit.build_run_summary(
+        "e", "/x.json", ok_nbs=["SeaIce_area", "zz_recipe", "odd", "a_recipe"], failed_nbs=[], not_run_nbs=[],
+        prev_committed_nbs=[], run_time=datetime(2026, 1, 1, tzinfo=timezone.utc), categories=cats,
+        recipes={"zz_recipe", "a_recipe"})
+    heads = [line for line in md.splitlines() if line.startswith("### ")]
+    assert [h.split(" {")[0] for h in heads] == ["### Sea ice", f"### {pushit.RECIPES_CATEGORY}", "### Miscellaneous"]
+    section = md[md.index(f"### {pushit.RECIPES_CATEGORY}"):md.index("### Miscellaneous")]
+    assert section.index("`a_recipe`") < section.index("`zz_recipe`") and "`odd`" not in section
+
+
+def test_nav_regrouping_replaces_an_old_recipes_group(patch_repo_paths):
+    pushit.update_mkdocs_nav(ENAME, ["SST", "demo"], recipes={"demo"})
+    pushit.update_mkdocs_nav(ENAME, ["SST", "demo"], recipes={"demo"})
+    nav = yaml.safe_load((patch_repo_paths / "documentation" / "mkdocs.yml").read_text())["nav"]
+    assert sum(1 for i in nav if pushit.RECIPES_CATEGORY in i) == 1
+
+
+def test_group_recipes_by_category_orders_and_collects_unlisted(capsys):
+    cats = {"B group": ["r2", "r1"], "A group": ["r1", "r3"], "Empty": ["missing"]}
+    got = pushit.group_recipes_by_category(["r3", "r1", "x", "r2"], cats, warn=True)
+    assert got == {"B group": ["r1", "r2"], "A group": ["r3"], pushit.UNCATEGORISED_RECIPES: ["x"]}
+    assert "'x' is not in RECIPE_CATEGORIES" in capsys.readouterr().out
+    assert pushit.group_recipes_by_category(["b", "a"], {}) == {pushit.RECIPES_CATEGORY: ["a", "b"]}
+    assert pushit.group_recipes_by_category([], {"A": ["a"]}) == {}
+
+
+def test_recipe_categories_make_subheadings_in_the_recipes_section():
+    from datetime import datetime, timezone
+    _, md = pushit.build_run_summary(
+        "e", "/x.json", ok_nbs=["nb", "r_flux", "r_ts", "r_new"], failed_nbs=[], not_run_nbs=[],
+        prev_committed_nbs=[], run_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        recipes={"r_flux", "r_ts", "r_new"}, recipe_categories={"Fluxes": ["r_flux"], "T and S": ["r_ts"]})
+    section = md[md.index(f"### {pushit.RECIPES_CATEGORY}"):md.index("- **ESM datastore")]
+    subs = [line.split(" {")[0] for line in section.splitlines() if line.startswith("#### ")]
+    assert subs == ["#### Fluxes", "#### T and S", f"#### {pushit.UNCATEGORISED_RECIPES}"]
+    assert section.index("`r_flux`") < section.index("#### T and S") < section.index("`r_ts`")
+    assert "`nb`" not in section
+    assert f"[{pushit.RECIPES_CATEGORY}](#cat-esmvaltool-recipes) (3)" in md
+    assert '{id="cat-recipes-fluxes"}' in md
+
+
+def test_recipe_categories_nest_the_nav_group(patch_repo_paths):
+    pushit.update_mkdocs_nav(ENAME, ["SST", "a", "b"], recipes={"a", "b"}, recipe_categories={"Group B": ["b"]})
+    nav = yaml.safe_load((patch_repo_paths / "documentation" / "mkdocs.yml").read_text())["nav"]
+    group = next(i for i in nav if pushit.RECIPES_CATEGORY in i)[pushit.RECIPES_CATEGORY]
+    assert group == [{"Group B": [_recipe_nav("b")]}, {pushit.UNCATEGORISED_RECIPES: [_recipe_nav("a")]}]
+
+
+def test_figshare_png_ownership_counts_recipe_markers(tmp_path):
+    """A recipe whose name starts with another recipe's must not have its PNGs uploaded under the shorter name."""
+    from mkfigs.configdoc import FigshareUploader
+    ofol = tmp_path / "out"
+    mkmd = ofol / "mkmd"
+    mkmd.mkdir(parents=True)
+    for stem in ("rec", "rec_long"):
+        recipes.write_marker(ofol, stem, {"status": "passed"})
+        make_png(mkmd / f"{stem}_01.png")
+    up = FigshareUploader.__new__(FigshareUploader)
+    up.mdfol, up._manifest = str(mkmd), {}
+    with patch.object(FigshareUploader, "_get_or_create_article", return_value=1), \
+         patch.object(FigshareUploader, "_upload_file", side_effect=lambda a, p: p), \
+         patch.object(FigshareUploader, "_save_manifest"):
+        assert list(up.upload_pngs_for_notebook("rec")) == ["rec_01.png"]

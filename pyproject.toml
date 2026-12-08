@@ -52,6 +52,7 @@ dev = [
 mkfigs-run     = "mkfigs.run:main"
 mkfigs-submit  = "mkfigs.submit:main"
 mkfigs-pushit  = "mkfigs.pushit:main"
+mkfigs-ingest-esmvaltool = "mkfigs.ingest:main"
 mkfigs-restore = "mkfigs.restore:main"
 mkfigs-preview = "mkfigs.preview:main"
 mkfigs-preview-branch = "mkfigs.preview_branch:main"
