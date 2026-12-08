@@ -26,6 +26,17 @@ def git(*args, cwd):
     return r.stdout
 
 
+def relative_asset_links(pages: Path, ename: str) -> None:
+    """ReadTheDocs serves under /<version>/, where site-absolute /assets/... links 404: make them source-relative.
+
+    pages/experiments/<ename>/<x>.md is served as experiments/<ename>/<x>/ (three levels below the site root), an ESMValTool
+    recipe page pages/experiments/<ename>/recipes/<x>.md one level deeper.
+    """
+    for md in (pages / "experiments" / ename).rglob("*.md"):
+        up = "../" * len(md.relative_to(pages).parts)
+        md.write_text(md.read_text().replace("(/assets/experiments/", f"({up}assets/experiments/"))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("repo", nargs="?", default=".")
@@ -48,9 +59,7 @@ def main():
     git("checkout", "-q", "-b", branch, cwd=clone)
     shutil.copytree(preview_dir / "documentation", clone / "documentation", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("notebooks_urls.json", ".cache", "site", "__pycache__"))  # keep the real manifests
-    for md in (clone / "documentation/docs/pages/experiments" / ename).glob("*.md"):
-        # ReadTheDocs serves under /<version>/, where site-absolute /assets/... links 404: make them source-relative
-        md.write_text(md.read_text().replace("(/assets/experiments/", "(../../../assets/experiments/"))
+    relative_asset_links(clone / "documentation/docs/pages", ename)
     (clone / "PREVIEW-ONLY-DO-NOT-MERGE.md").write_text("# PREVIEW ONLY: DO NOT MERGE\n\nLocal figures and notebooks. Delete this branch.\n")
     git("add", "-f", "PREVIEW-ONLY-DO-NOT-MERGE.md", "documentation", cwd=clone)
     sizes = {f: (clone / f).stat().st_size for f in git("diff", "--cached", "--name-only", cwd=clone).split()}

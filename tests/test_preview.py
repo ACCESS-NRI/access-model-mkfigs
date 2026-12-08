@@ -208,3 +208,15 @@ def test_preview_branch_rejects_organisation_fork(
 
     with pytest.raises(SystemExit, match="refusing"):
         preview_branch.main()
+
+
+def test_preview_branch_makes_asset_links_relative_at_each_depth(tmp_path):
+    """Figure pages sit three levels below the site root, ESMValTool recipe pages four."""
+    pages = tmp_path / "pages"
+    exp = pages / "experiments" / "test-experiment"
+    (exp / "recipes").mkdir(parents=True)
+    (exp / "SST.md").write_text("![a](/assets/experiments/test-experiment/SST_01.png)\n")
+    (exp / "recipes" / "r.md").write_text("[zip](/assets/experiments/test-experiment/r_provenance.zip)\n")
+    preview_branch.relative_asset_links(pages, "test-experiment")
+    assert (exp / "SST.md").read_text() == "![a](../../../assets/experiments/test-experiment/SST_01.png)\n"
+    assert (exp / "recipes" / "r.md").read_text() == "[zip](../../../../assets/experiments/test-experiment/r_provenance.zip)\n"
