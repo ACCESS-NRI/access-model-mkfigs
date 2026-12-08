@@ -22,7 +22,7 @@ access-om3-paper-1's [Notebook checks](https://github.com/ACCESS-Community-Hub/a
 - Nothing publishes a Figshare article; the fake server in `tests/conftest.py` has no publish endpoint on purpose.
 - `--dry-run` writes nothing, locally or on Figshare.
 - Renders go on `eval-<ENAME>` branches, never `main`; mkfigs prints `git` commands but doesn't push.
-- Don't run `pushit` or `submit` without `--dry-run`, or the live Figshare tests, unless asked.
+- Don't submit PBS jobs (including direct `qsub` commands), run `pushit` without `--dry-run`, or run live Figshare tests unless explicitly asked.
 
 ## Tests
 
@@ -32,9 +32,10 @@ access-om3-paper-1's [Notebook checks](https://github.com/ACCESS-Community-Hub/a
 
 ## Pull requests
 
-- Ask the user before pushing.
-- Open an issue first, then work on a short-lived branch named `<issue number>-<short-name-with-hyphens>` ([ACCESS-NRI branch conventions](https://github.com/ACCESS-NRI/dev-docs/wiki/Git-and-Github#branches)). Put `Closes #<issue>` in the PR description so merging closes it; close it yourself if the branch is abandoned.
-- One change per PR, a few hundred lines of `src/` at most. No unrelated refactors or reformatting.
+- Don't commit, push, open or close issues or PRs, or post comments or reviews on GitHub unless explicitly asked.
+- Use an existing issue or ask the user before opening one. Work on a short-lived branch named `<issue number>-<short-name-with-hyphens>` ([ACCESS-NRI branch conventions](https://github.com/ACCESS-NRI/dev-docs/wiki/Git-and-Github#branches)). Put `Closes #<issue>` in the PR description. If the branch is abandoned, ask before closing the issue.
+- Keep PRs small, focused and independently reviewable. One logical change per PR. If a task involves multiple changes, split it into smaller PRs, each with its own tests. Prefer a series of small PRs over one large PR. No unrelated refactors or reformatting.
+- If a large PR is unavoidable, explain why and agree on the scope with the user before proceeding.
 - In the description, say what was run: CI only, or on Gadi (command, `ENAME`, paper repo commit). Say how AI tools were used.
 
 ## Releases
