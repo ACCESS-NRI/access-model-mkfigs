@@ -5,7 +5,8 @@
 mkfigs-run – run evaluation notebooks via papermill.
 
 Called by mkfigs.sh after modules are loaded.  Receives ENAME, ESMDIR, and
-WFOLDER as command-line arguments.
+WFOLDER as command-line arguments. Optional extra notebook parameters come from
+the MKFIGS_PARAMETERS variable (see _parameters.py).
 
 Usage (via mkfigs.sh):
     qsub mkfigs.sh
@@ -26,7 +27,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import get_mkfigs_version
+from ._parameters import format_parameters, parse_parameters
 from ._paths import SUBMISSION_LOCK
 from ._sources import check_unique_stems, is_external, notebook_path, notebook_stem, write_source
 
@@ -118,13 +122,15 @@ def setup_logging(log_file: Path) -> logging.Logger:
 
 def run_notebook(
     nb: str, esmdir: str, ofol: Path, notebooks_dir: Path, repo_root: Path | None = None,
+    parameters: dict | None = None,
 ) -> bool:
     """Strip outputs, run via papermill, convert to markdown. Returns True on success.
 
     *nb* is an mkfigs.sh entry: a notebook name in *notebooks_dir*, or a path from
     *repo_root* such as external/access-om3-paper-1/notebooks/SST (see _sources.py).
     The notebook runs from its own directory (so it can import the helpers next to
-    it) and its outputs are named after its stem.
+    it) and its outputs are named after its stem. *parameters* (from
+    MKFIGS_PARAMETERS) are passed to papermill after mkfigs' own four.
     """
     nb_path = notebook_path(nb, notebooks_dir, repo_root or notebooks_dir.parent)
     nb = notebook_stem(nb)
@@ -139,6 +145,8 @@ def run_notebook(
                 "-p", "papermill", "True",
                 "-p", "cwd", str(ofol) + "/",
                 "-p", "nbname", f"{nb}.ipynb",
+                # YAML keeps each value's type (an int stays an int, a list a list)
+                *(["-y", yaml.safe_dump(parameters)] if parameters else []),
             ],
             cwd=str(nb_path.parent),
         )
@@ -176,6 +184,12 @@ def main() -> None:
     log.info("Output dir            : %s", ofol)
     log.info("Log file              : %s", mdfol / "mkfigs_run.log")
     log.info("access-model-mkfigs   : %s", mkfigs_ver)
+    try:
+        parameters = parse_parameters(os.environ.get("MKFIGS_PARAMETERS", ""))
+    except ValueError as exc:
+        log.error("%s", exc)
+        sys.exit(1)
+    log.info("Notebook parameters   : %s", format_parameters(parameters) or "(none: notebook defaults)")
 
     notebooks_env = os.environ.get("MKFIGS_NOTEBOOKS", "")
     if not notebooks_env:
@@ -204,7 +218,9 @@ def main() -> None:
                 write_source(mdfol, entry, notebook_path(entry, notebooks_dir, repo_root))
             else:
                 (mdfol / "sources" / f"{nb}.json").unlink(missing_ok=True)
-            ok = run_notebook(entry, esmdir, ofol, notebooks_dir, repo_root)
+            # (only passed when set, so the call is unchanged for runs without them)
+            ok = run_notebook(entry, esmdir, ofol, notebooks_dir, repo_root,
+                              **({"parameters": parameters} if parameters else {}))
             _write_status(mdfol, nb, ok)
             if ok:
                 log.info("OK     %s", nb)

@@ -210,7 +210,7 @@ missing from this render, which usually means `mkfigs.restore` was skipped.
 
 | Command | Purpose |
 |---|---|
-| `mkfigs.run --ename E --esmdir D --wfolder W [--notebooks-subdir DIR]` | Run the notebooks. Called by `mkfigs.sh`; you rarely run it directly. The notebook list comes from the `MKFIGS_NOTEBOOKS` variable that `mkfigs.sh` sets. |
+| `mkfigs.run --ename E --esmdir D --wfolder W [--notebooks-subdir DIR]` | Run the notebooks. Called by `mkfigs.sh`; you rarely run it directly. The notebook list comes from the `MKFIGS_NOTEBOOKS` variable that `mkfigs.sh` sets, and optional extra notebook parameters from `MKFIGS_PARAMETERS` (see below). |
 | `mkfigs.pushit` | Upload results to Figshare and update the docs site. |
 | `mkfigs.pushit --dry-run` | Show what would happen without changing anything. |
 | `mkfigs.pushit --skip-figshare` | Update the docs site only, no upload. |
@@ -264,6 +264,25 @@ import mkfigs_bootstrap
 from mkfigs import MkmdWriter
 mkmd = MkmdWriter(esm_file, nbname, str(cwd), pm=papermill)
 ```
+
+### Setting other parameters from `mkfigs.sh`
+
+To run notebooks with values other than the defaults in their `parameters` cell (for example a
+shorter averaging window for one experiment), set `MKFIGS_PARAMETERS` in `mkfigs.sh`:
+
+```bash
+export MKFIGS_PARAMETERS="NYEARS=2"                              # one parameter
+export MKFIGS_PARAMETERS="NYEARS=2 averaging_period=[1908,1909]" # several, space-separated
+```
+
+Each `NAME=VALUE` is passed to every notebook in the run; the value is read as YAML, so `2` is a
+number and `[1908,1909]` a list (no spaces inside a value, or quote it). Only variables a notebook
+sets in its `parameters` cell are replaced (papermill warns about the others), so put any parameter
+you want to vary there, not in a later cell. `esm_file`, `papermill`, `cwd` and `nbname` are set by
+mkfigs and can't be overridden. `mkfigs.run` checks the list before running anything and logs it.
+
+The landing page shows the parameters each notebook was run with, in a **Parameters** column that
+appears only when some notebook was run with any. The run log and the summary list them too.
 
 Then, to add a figure or table to the docs page:
 

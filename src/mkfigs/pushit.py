@@ -53,6 +53,7 @@ from ._sources import (
 from ._sources import authors_md as cff_authors_md  # update_top_index has an `authors_md` argument
 from .configdoc import figshare_upload_and_rewrite, assign_pngs_to_notebooks, FigshareUploader, _md5
 from .configdoc import get_docs_url, get_model_name, get_repo_slug, get_repo_url
+from ._parameters import format_parameters, read_run_parameters
 from ._paths import find_notebooks_dir, find_repo_root
 
 
@@ -306,6 +307,7 @@ def build_run_summary(
     source_cells: dict[str, str] | None = None,
     sources_note: str = "",
     source_header: str = "Source",
+    run_parameters: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """Return (plain_text_summary, markdown_summary).
 
@@ -321,6 +323,10 @@ def build_run_summary(
     notebook table into one sub-headed table per category, with a "Jump to"
     line above them. Without it a single flat table is produced.
 
+    ``run_parameters`` (optional) maps notebook stem to the extra parameters it
+    ran with (MKFIGS_PARAMETERS, as "NYEARS=2"). When any listed notebook has
+    some, the tables get a Parameters column and a note says where they came from.
+
     Both contain the same information; the markdown version uses a table and
     bullet list suitable for embedding directly in pages/index.md.
     """
@@ -335,10 +341,18 @@ def build_run_summary(
         + [f"  NOT RUN            {nb}" for nb in not_run_nbs]
         + [f"  PREV COMMITTED     {nb}" for nb in prev_committed_nbs]
     )
+    # One line per distinct set of extra parameters, naming the notebooks that ran with it.
+    _with_figures = ok_nbs + prev_committed_nbs
+    _params = {nb: (run_parameters or {}).get(nb, "") for nb in _with_figures}
+    params_lines = [
+        f"  Parameters      : {p} ({', '.join(nb for nb in _with_figures if _params[nb] == p)})"
+        for p in dict.fromkeys(v for v in _params.values() if v)
+    ]
     plain = "\n".join([
         f"  Experiment      : {ename}",
         f"  ESMDIR          : {esmdir}",
         f"  Run time        : {ts}",
+        *params_lines,
         f"  OK: {len(ok_nbs)}   FAILED: {len(failed_nbs)}   NOT RUN: {len(not_run_nbs)}   PREV COMMITTED: {len(prev_committed_nbs)}",
         "",
     ] + rows)
@@ -362,26 +376,30 @@ def build_run_summary(
     if categories:
         # Stable order across runs: alphabetical within each category table.
         all_nbs = sorted(all_nbs, key=str.lower)
+    # Only notebooks with figures on the site show the parameters they ran with.
+    shown_params = {
+        nb: p for nb, p in (run_parameters or {}).items()
+        if p and nb in {*ok_nbs, *prev_committed_nbs}
+    }
 
     def _table(nbs: list[str]) -> str:
+        # Optional columns (Source, Parameters) appear only when some notebook has a value.
+        cols: list[tuple[str, object]] = [
+            ("Notebook", lambda nb: f"`{nb}`"),
+            (STATUS_HEADER, lambda nb: _status[nb][0]),
+        ]
         if source_cells:
-            return (
-                f"| Notebook | {STATUS_HEADER} | {source_header} | GitHub Issue(s) | Links |\n"
-                "|---|---|---|---|---|\n"
-                + "\n".join(
-                    f"| `{nb}` | {_status[nb][0]} | {source_cells.get(nb, '')} "
-                    f"| {notebook_issues.get(nb, '')} | {_status[nb][1]} |"
-                    for nb in nbs
-                )
-                + "\n"
-            )
+            cols.append((source_header, lambda nb: source_cells.get(nb, "")))
+        if shown_params:
+            cols.append(("Parameters", lambda nb: f"`{shown_params[nb]}`" if nb in shown_params else ""))
+        cols += [
+            ("GitHub Issue(s)", lambda nb: notebook_issues.get(nb, "")),
+            ("Links", lambda nb: _status[nb][1]),
+        ]
         return (
-            f"| Notebook | {STATUS_HEADER} | GitHub Issue(s) | Links |\n"
-            "|---|---|---|---|\n"
-            + "\n".join(
-                f"| `{nb}` | {_status[nb][0]} | {notebook_issues.get(nb, '')} | {_status[nb][1]} |"
-                for nb in nbs
-            )
+            "| " + " | ".join(h for h, _ in cols) + " |\n"
+            + "|" + "---|" * len(cols) + "\n"
+            + "\n".join("| " + " | ".join(cell(nb) for _, cell in cols) + " |" for nb in nbs)
             + "\n"
         )
 
@@ -399,6 +417,12 @@ def build_run_summary(
         tables_md = _table(all_nbs)
     if source_cells and sources_note:
         tables_md = f"{sources_note}\n\n{tables_md}"
+    if shown_params:
+        tables_md = (
+            "Notebooks with an entry under **Parameters** were run with these values in place of "
+            "the defaults in their `parameters` cell (`MKFIGS_PARAMETERS` in `mkfigs.sh`); "
+            "the others ran with their defaults.\n\n" + tables_md
+        )
 
     # Build per-notebook (date, version) lookup then group into table rows.
     _nb_times: dict[str, str] = {nb: ts for nb in ok_nbs}
@@ -1392,11 +1416,13 @@ def main() -> None:
     existing_urls: dict[str, str] = {}
     existing_run_times: dict[str, str] = {}
     existing_run_versions: dict[str, str] = {}
+    existing_run_parameters: dict[str, str] = {}
     if urls_json_path.exists():
         try:
             _d = json.loads(urls_json_path.read_text())
             existing_run_times = _d.pop("_run_times", {})
             existing_run_versions = _d.pop("_run_versions", {})
+            existing_run_parameters = _d.pop("_run_parameters", {})
             existing_urls = {k: v for k, v in _d.items() if not k.startswith("_")}
         except Exception as exc:
             print(f"WARNING: could not read existing {urls_json_path}: {exc}")
@@ -1464,6 +1490,12 @@ def main() -> None:
     source_cells = build_source_cells(
         ename, _all_listed, shown_sources, linked={*ok_nbs, *prev_committed_nbs} - set(failed_nbs),
     )
+    # Extra parameters (MKFIGS_PARAMETERS) each notebook ran with: from this run's rendered
+    # notebooks, else as recorded when an earlier run was published.
+    run_parameters = {
+        **{nb: p for nb, p in existing_run_parameters.items() if nb not in ok_nbs},
+        **{nb: format_parameters(read_run_parameters(ofol / f"{nb}_rendered.ipynb")) for nb in ok_nbs},
+    }
     plain_summary, md_summary = build_run_summary(
         ename, esmdir, ok_nbs, failed_nbs, not_run_nbs, prev_committed_nbs, run_time,
         notebook_issues=notebook_issues,
@@ -1474,6 +1506,7 @@ def main() -> None:
         source_cells=source_cells,
         sources_note=sources_note(sources) if source_cells else "",
         source_header=source_header(shown_sources) if source_cells else "Source",
+        run_parameters=run_parameters,
     )
     print(plain_summary)
 
@@ -1534,6 +1567,9 @@ def main() -> None:
     _merged_run_versions = {**existing_run_versions, **{nb: mkfigs_version for nb in ok_nbs}}
     if _merged_run_versions:
         all_notebook_urls["_run_versions"] = _merged_run_versions
+    _merged_run_parameters = {nb: p for nb, p in run_parameters.items() if p}
+    if _merged_run_parameters:
+        all_notebook_urls["_run_parameters"] = _merged_run_parameters
     if sources:
         all_notebook_urls["_sources"] = sources
     # Nav includes all notebooks with valid URLs, except those that failed this run.
