@@ -32,6 +32,7 @@ from pathlib import Path
 
 from . import recipes as R
 from ._paths import find_notebooks_dir, find_repo_root
+from ._sources import notebook_stem
 from .configdoc import _mkmd_notebook, get_model_name
 
 STUDIO_RESULT = "studio-result.json"
@@ -222,8 +223,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
 
     here = find_notebooks_dir()
-    from .pushit import load_model_identity_from_mkfigs_sh  # sets MKFIGS_MODEL_NAME etc. from mkfigs.sh
-    load_model_identity_from_mkfigs_sh(here / "mkfigs.sh")
+    from .pushit import load_model_identity_from_mkfigs_sh, parse_notebook_entries
+    sh = here / "mkfigs.sh"
+    load_model_identity_from_mkfigs_sh(sh)
     ename = a.ename or _read_ename(here)
     if not ename:
         ap.error("could not read a literal ENAME= from mkfigs.sh: pass --ename")
@@ -251,6 +253,12 @@ def main(argv: list[str] | None = None) -> int:
 
     ofol = a.output_dir or here / f"mkfigs_output_{ename}"
     repo_root = find_repo_root(here)
+    notebooks = {p.stem for p in here.glob("*.ipynb")}
+    if sh.is_file():
+        notebooks.update(notebook_stem(entry) for entry in parse_notebook_entries(sh.read_text()))
+    experiment_docs_dir = repo_root / "documentation" / "docs" / "pages" / "experiments" / ename
+    R.check_notebook_collisions(ofol, notebooks, (entry["stem"] for entry in entries), experiment_docs_dir)
+
     print(f"Experiment : {ename}\nOutput dir : {ofol}\n")
     counts: dict[str, int] = {}
     for e in entries:

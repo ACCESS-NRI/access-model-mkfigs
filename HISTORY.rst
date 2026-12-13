@@ -2,6 +2,11 @@
 History
 =======
 
+Unreleased
+----------
+
+* Reject conflicting ESMValTool recipe and notebook names before writing evaluation output.
+
 v0.1.0 (2026-11-10)
 -------------------
 

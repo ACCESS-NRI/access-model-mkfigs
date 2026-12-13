@@ -231,6 +231,31 @@ def _notebook_output(repo: Path) -> Path:
     return ofol
 
 
+def test_ingest_refuses_notebook_collision_before_writing(patch_repo_paths, tmp_path):
+    repo = patch_repo_paths
+    ofol = _notebook_output(repo)
+    before = {p.relative_to(ofol): p.read_bytes() for p in ofol.rglob("*") if p.is_file()}
+    good = make_run_dir(tmp_path / "valid", name="recipe_good")
+    collision = make_run_dir(tmp_path / "collision", name="SST", success=False)
+
+    with pytest.raises(SystemExit, match="recipe name conflicts with a notebook: SST"):
+        _ingest(repo, "--run-dir", str(good), "--run-dir", str(collision))
+
+    after = {p.relative_to(ofol): p.read_bytes() for p in ofol.rglob("*") if p.is_file()}
+    assert after == before
+
+
+def test_pushit_refuses_notebook_collision_in_existing_ingest(patch_repo_paths):
+    ofol = _notebook_output(patch_repo_paths)
+    recipes.write_marker(ofol, "SST", {"status": "passed"})
+
+    with pytest.raises(SystemExit, match="recipe name conflicts with a notebook: SST"):
+        _run_pushit(["--skip-figshare"])
+
+    exp = patch_repo_paths / "documentation" / "docs" / "pages" / "experiments" / ENAME
+    assert not exp.exists()
+
+
 def _nav(repo: Path) -> dict:
     nav = yaml.safe_load((repo / "documentation" / "mkdocs.yml").read_text())["nav"]
     return {next(iter(i)): i[next(iter(i))] for i in nav[1:]}

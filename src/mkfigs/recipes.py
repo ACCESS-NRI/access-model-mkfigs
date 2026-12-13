@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from pathlib import Path
 
 RUN_MARKER_SUFFIX = "_recipe_run.json"
@@ -78,6 +79,28 @@ def recipe_stems_in(ofol: Path | str) -> list[str]:
     if not ofol.is_dir():
         return []
     return sorted(p.name[: -len(RUN_MARKER_SUFFIX)] for p in ofol.glob(f"*{RUN_MARKER_SUFFIX}"))
+
+
+def check_notebook_collisions(
+    ofol: Path, notebook_stems: Iterable[str], recipe_stems: Iterable[str], experiment_docs_dir: Path,
+) -> None:
+    """Stop before writing files whose names would be shared by recipes and notebooks."""
+    recipes = set(recipe_stems)
+    if not recipes:
+        return
+
+    notebooks = set(notebook_stems)
+    notebooks.update(p.name.removesuffix("_rendered.ipynb") for p in ofol.glob("*_rendered.ipynb"))
+    try:
+        saved_urls = json.loads((experiment_docs_dir / "notebooks_urls.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        saved_urls = {}
+    if isinstance(saved_urls, dict):
+        notebooks.update(stem for stem in saved_urls if not stem.startswith("_"))
+
+    overlaps = sorted(recipes & notebooks)
+    if overlaps:
+        raise SystemExit(f"ERROR: recipe name conflicts with a notebook: {', '.join(overlaps)}")
 
 
 _RUN_DIR_RE = re.compile(r"_(\d{8})_(\d{6})$")

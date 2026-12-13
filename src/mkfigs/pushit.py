@@ -142,6 +142,18 @@ def parse_mkfigs_sh() -> tuple[str, str, list[str]]:
     if not esmdir:
         sys.exit("ERROR: could not find an uncommented ESMDIR= line in mkfigs.sh")
 
+    # mkfigs.sh templates sometimes write ESMDIR=.../${ENAME}/datastore.json so a
+    # new experiment block can be added by just uncommenting an ENAME= line above
+    # it. Bash resolves that at run time; this regex parser doesn't, so without
+    # this substitution the literal "${ENAME}" (or "$ENAME") ends up in ESMDIR
+    # instead of the actual experiment path.
+    esmdir = esmdir.replace("${ENAME}", ename).replace("$ENAME", ename)
+
+    return ename, esmdir, parse_notebook_entries(text)
+
+
+def parse_notebook_entries(text: str) -> list[str]:
+    """Return the local and submodule notebook entries in mkfigs.sh."""
     def _array_items(body: str) -> list[str]:
         items = []
         for raw in body.splitlines():
@@ -170,15 +182,7 @@ def parse_mkfigs_sh() -> tuple[str, str, list[str]]:
             sys.exit(f"ERROR: mkfigs.sh has {prefix}_array but no {prefix}_dir= line saying where its notebooks are")
         nb_dir = dirs[-1].strip("\"'").rstrip("/")
         notebooks += [f"{nb_dir}/{nb}" for nb in _array_items(m.group(2))]
-
-    # mkfigs.sh templates sometimes write ESMDIR=.../${ENAME}/datastore.json so a
-    # new experiment block can be added by just uncommenting an ENAME= line above
-    # it. Bash resolves that at run time; this regex parser doesn't, so without
-    # this substitution the literal "${ENAME}" (or "$ENAME") ends up in ESMDIR
-    # instead of the actual experiment path.
-    esmdir = esmdir.replace("${ENAME}", ename).replace("$ENAME", ename)
-
-    return ename, esmdir, notebooks
+    return notebooks
 
 
 HERE = _find_notebooks_dir()
@@ -1484,6 +1488,12 @@ def main() -> None:
     notebooks = [notebook_stem(e) for e in entries]
     local_entries = {e for e in entries if e == notebook_stem(e)}
 
+    ofol = HERE / f"mkfigs_output_{ename}"
+    experiment_docs_dir = DOCS_PAGES / "experiments" / ename
+    recipe_stems = set(recipe_stems_in(ofol))
+    recipe_stems.update(page.stem for page in (experiment_docs_dir / "recipes").glob("*.md"))
+    recipes_mod.check_notebook_collisions(ofol, notebooks, recipe_stems, experiment_docs_dir)
+
     if args.check_figshare_upload:
         check_figshare_upload_mode(ename)
         return
@@ -1492,7 +1502,6 @@ def main() -> None:
         check_figshare_integrity_mode(ename, fix_duplicates=args.fix_duplicates)
         return
 
-    ofol  = HERE / f"mkfigs_output_{ename}"
     mdfol = ofol / "mkmd"
     run_time = datetime.now(timezone.utc)
 
@@ -1523,7 +1532,6 @@ def main() -> None:
     # Load previously committed URLs before notebook classification so we can
     # detect restored notebooks (in existing_urls but no new PNGs this run).
     # -----------------------------------------------------------------------
-    experiment_docs_dir = DOCS_PAGES / "experiments" / ename
     urls_json_path = experiment_docs_dir / "notebooks_urls.json"
     urls_json_rel  = f"documentation/docs/pages/experiments/{ename}/notebooks_urls.json"
     existing_urls: dict[str, str] = {}
@@ -1553,9 +1561,7 @@ def main() -> None:
     # Resolve ownership once, up front, against the full notebook list.
     # ESMValTool recipes brought in by mkfigs.ingest: every run marker in the output folder. They own PNGs by the
     # same <stem>_NN.png rule, so they join the same pool.
-    recipes = [r for r in recipe_stems_in(ofol) if r not in notebooks]
-    for r in sorted(set(recipe_stems_in(ofol)) & set(notebooks)):
-        print(f"WARNING: recipe '{r}' has the same name as a notebook; the recipe is ignored.")
+    recipes = recipe_stems_in(ofol)
     pngs_by_notebook = assign_pngs_to_notebooks(mdfol, notebooks + recipes) if mdfol.exists() else {}
     recipe_set: set[str] = set(recipes)
     recipe_pages_dir = experiment_docs_dir / "recipes"
