@@ -402,6 +402,59 @@ def test_public_check_rejects_preview_only_recipe_assets(patch_repo_paths, tmp_p
     assert "recipe_demo_provenance.zip" in out
 
 
+@pytest.mark.parametrize("mode", ["--check-figshare-integrity", "--check-figshare-upload"])
+@pytest.mark.parametrize("missing", ["figures", "details", "one image", "zip link"])
+def test_recipe_checks_reject_incomplete_pages(
+    patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys, mode, missing,
+):
+    repo = patch_repo_paths
+    run = make_run_dir(tmp_path / "run", name="recipe_demo", plots=("a.png", "b.png"))
+    _ingest(repo, "--run-dir", str(run))
+    _run_pushit([])
+    exp = repo / "documentation" / "docs" / "pages" / "experiments" / ENAME
+    figures = exp / "recipe_demo.md"
+    details = exp / "recipes" / "recipe_demo.md"
+    if missing == "figures":
+        figures.unlink()
+    elif missing == "details":
+        details.unlink()
+        # A retained recipe can outlive its local run marker.
+        ofol = repo / "notebooks" / f"mkfigs_output_{ENAME}"
+        ofol.rename(tmp_path / "previous-output")
+        ofol.mkdir()
+    elif missing == "one image":
+        lines = figures.read_text().splitlines()
+        lines.pop(next(i for i, line in enumerate(lines) if line.startswith("![")))
+        figures.write_text("\n".join(lines))
+    else:
+        details.write_text("\n".join(
+            line for line in details.read_text().splitlines() if not line.startswith("**Provenance:**")
+        ))
+    capsys.readouterr()
+
+    with patch.object(pushit, "_check_figshare_urls", return_value=True) as check:
+        with pytest.raises(SystemExit) as exc:
+            _run_pushit([mode])
+
+    assert exc.value.code == 1
+    check.assert_not_called()
+    out = capsys.readouterr().out
+    assert "Incomplete recipe" in out and "recipe_demo" in out
+    assert "git add " not in out
+
+
+def test_missing_recipe_markdown_stops_before_upload(patch_repo_paths, tmp_path, fake_figshare, figshare_token):
+    repo = patch_repo_paths
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "run", name="recipe_demo")))
+    (repo / "notebooks" / f"mkfigs_output_{ENAME}" / "mkmd" / "recipe_demo.md").unlink()
+
+    with pytest.raises(SystemExit, match="recipe_demo.md"):
+        _run_pushit([])
+
+    assert not fake_figshare._articles
+    assert not (repo / "documentation" / "docs" / "pages" / "experiments" / ENAME).exists()
+
+
 def test_recipe_without_a_new_run_stays_listed_as_previously_committed(patch_repo_paths):
     repo = patch_repo_paths
     _notebook_output(repo)

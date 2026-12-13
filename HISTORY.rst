@@ -8,6 +8,7 @@ Unreleased
 * Reject conflicting ESMValTool recipe and notebook names before writing evaluation output.
 * Verify ESMValTool figures and provenance archives in the Figshare publication checks.
 * Show unsuccessful recipe reruns separately from their last successful figures.
+* Reject incomplete ESMValTool pages and missing plot or provenance links during publication checks.
 
 v0.1.0 (2026-11-10)
 -------------------
