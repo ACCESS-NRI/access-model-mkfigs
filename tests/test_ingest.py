@@ -14,7 +14,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
-from mkfigs import ingest, pushit, recipes
+from mkfigs import ingest, preview_branch, pushit, recipes
 
 from .conftest import make_png, make_rendered_notebook
 
@@ -311,6 +311,95 @@ def test_pushit_uploads_recipe_pngs_and_zip_and_links_the_zip(patch_repo_paths, 
     assert Path(up_zip.call_args.args[0]).name == "recipe_enso_demo_provenance.zip"
     page = repo / "documentation" / "docs" / "pages" / "experiments" / ENAME / "recipes" / "recipe_enso_demo.md"
     assert f"[recipe_enso_demo_provenance.zip]({url})" in page.read_text()
+
+
+def test_integrity_checks_recipe_only_uploads(patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys):
+    repo = patch_repo_paths
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "run", name="recipe_demo")))
+    mdfol = repo / "notebooks" / f"mkfigs_output_{ENAME}" / "mkmd"
+    title = pushit.FigshareUploader(figshare_token, ENAME, str(mdfol)).article_title
+    article_id = fake_figshare.seed_article(title)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_pushit(["--check-figshare-integrity"])
+
+    assert exc.value.code == 1
+    missing = capsys.readouterr().out
+    assert "MISSING   recipe_demo_01.png" in missing
+    assert "MISSING   recipe_demo_provenance.zip" in missing
+
+    _run_pushit([])
+    capsys.readouterr()
+    _run_pushit(["--check-figshare-integrity"])
+    assert "all 2 file(s) present and correct" in capsys.readouterr().out
+
+    stub_id = fake_figshare.seed_file(article_id, "recipe_demo_01.png", b"", status="created")
+    with pytest.raises(SystemExit) as exc:
+        _run_pushit(["--check-figshare-integrity", "--fix-duplicates", "--dry-run"])
+
+    assert exc.value.code == 1
+    assert f"would delete id {stub_id} (dry run)" in capsys.readouterr().out
+    assert fake_figshare.deleted_file_ids == []
+
+
+def test_integrity_accepts_mixed_notebook_and_recipe_uploads(
+    patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys,
+):
+    repo = patch_repo_paths
+    _notebook_output(repo)
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "run", name="recipe_demo")))
+    _run_pushit([])
+    capsys.readouterr()
+
+    _run_pushit(["--check-figshare-integrity"])
+
+    assert "all 4 file(s) present and correct" in capsys.readouterr().out
+
+
+def test_figshare_checks_ignore_citations_in_retained_recipe_yaml(
+    patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys,
+):
+    repo = patch_repo_paths
+    run = make_run_dir(tmp_path / "run", name="recipe_demo")
+    (run / "run" / "recipe_demo_filled.yml").write_text(
+        "dataset_citation: https://ndownloader.figshare.com/files/99999\n"
+    )
+    _ingest(repo, "--run-dir", str(run))
+    _run_pushit([])
+    ofol = repo / "notebooks" / f"mkfigs_output_{ENAME}"
+    ofol.rename(tmp_path / "previous-output")
+    ofol.mkdir()
+    capsys.readouterr()
+
+    _run_pushit(["--check-figshare-integrity"])
+
+    assert "all 2 file(s) present and correct" in capsys.readouterr().out
+    with patch.object(pushit, "_check_figshare_urls", return_value=True) as check:
+        _run_pushit(["--check-figshare-upload"])
+    assert len(check.call_args.args[0]) == 2
+    assert all("99999" not in url for url in check.call_args.args[0].values())
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["local-preview", "branch-preview"])
+def test_public_check_rejects_preview_only_recipe_assets(patch_repo_paths, tmp_path, capsys, relative):
+    repo = patch_repo_paths
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "run", name="recipe_demo")))
+    _run_pushit(["--skip-figshare"])
+    pages = repo / "documentation" / "docs" / "pages"
+    if relative:
+        preview_branch.relative_asset_links(pages, ENAME)
+    exp = pages / "experiments" / ENAME
+    (exp / "notebooks_urls.json").write_text(json.dumps({"SST": "https://ndownloader.figshare.com/files/42"}))
+
+    with patch.object(pushit, "_check_figshare_urls", return_value=True) as check:
+        with pytest.raises(SystemExit) as exc:
+            _run_pushit(["--check-figshare-upload"])
+
+    assert exc.value.code == 1
+    check.assert_not_called()
+    out = capsys.readouterr().out
+    assert "recipe_demo_01.png" in out
+    assert "recipe_demo_provenance.zip" in out
 
 
 def test_recipe_without_a_new_run_stays_listed_as_previously_committed(patch_repo_paths):

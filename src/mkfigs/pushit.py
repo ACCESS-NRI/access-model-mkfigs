@@ -810,6 +810,26 @@ def rtd_version_url(tag: str) -> str:
     return f"{get_docs_url()}{re.sub(r'[^a-z0-9._-]', '', tag.lower())}/"
 
 
+_FIGSHARE_FILE_URL = re.compile(r"https://ndownloader\.figshare\.com/files/\d+")
+
+
+def _recipe_page_pairs(experiment_docs_dir: Path):
+    for recipe_page in sorted((experiment_docs_dir / "recipes").glob("*.md")):
+        yield recipe_page.stem, experiment_docs_dir / recipe_page.name, recipe_page
+
+
+def _recipe_asset_links(figures: Path, details: Path) -> list[str]:
+    """Read generated image and ZIP links, excluding citations and embedded recipe YAML."""
+    links = []
+    if figures.is_file():
+        links.extend(re.findall(r"^!\[.*\]\(([^)\n]+)\)", figures.read_text(), re.MULTILINE))
+    header = details.read_text().split("\n## Recipe\n", 1)[0]
+    archive = re.search(r"^\*\*Provenance:\*\* \[[^]\n]+\]\(([^)\n]+)\)", header, re.MULTILINE)
+    if archive:
+        links.append(archive.group(1))
+    return links
+
+
 def check_figshare_upload_mode(ename: str) -> None:
     """--check-figshare-upload: verify all Figshare URLs then print git commands.
 
@@ -836,13 +856,28 @@ def check_figshare_upload_mode(ename: str) -> None:
     else:
         print(f"WARNING: {urls_json} not found — run mkfigs-pushit first.")
 
-    # recipes/*.md: an ESMValTool recipe's page links its provenance zip on Figshare.
-    for md_file in sorted([*experiment_docs_dir.glob("*.md"), *experiment_docs_dir.glob("recipes/*.md")]):
-        for url in re.findall(
-            r'https://ndownloader\.figshare\.com/files/\d+', md_file.read_text()
-        ):
+    recipe_figures = set()
+    missing_recipe_links = []
+    preview_link = re.compile(r"^(?:/|(?:\.\./)+)assets/experiments/" + re.escape(ename) + r"/(.+)$")
+    for stem, figures, details in _recipe_page_pairs(experiment_docs_dir):
+        recipe_figures.add(figures)
+        for url in _recipe_asset_links(figures, details):
+            preview = preview_link.fullmatch(url)
+            if preview:
+                missing_recipe_links.append(preview.group(1))
+            elif _FIGSHARE_FILE_URL.fullmatch(url):
+                _add(f"recipe    {stem}/{url.rsplit('/', 1)[-1]}", url)
+
+    for md_file in sorted(set(experiment_docs_dir.glob("*.md")) - recipe_figures):
+        for url in _FIGSHARE_FILE_URL.findall(md_file.read_text()):
             file_id = url.rsplit("/", 1)[-1]
             _add(f"image     {md_file.stem}/{file_id}", url)
+
+    if missing_recipe_links:
+        print("Recipe files still link to local preview assets. Run mkfigs-pushit with Figshare upload enabled:")
+        for name in sorted(set(missing_recipe_links)):
+            print(f"  {name}")
+        sys.exit(1)
 
     if not all_urls:
         print("No Figshare URLs found. Run mkfigs-pushit first.")
@@ -991,7 +1026,9 @@ def _classify_duplicates(entries: list[dict], local_md5: str):
     return (None, [], "")
 
 
-def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> None:
+def check_figshare_integrity_mode(
+    ename: str, fix_duplicates: bool = False, *, dry_run: bool = False
+) -> None:
     """--check-figshare-integrity: verify uploads are complete and
     duplicate-free, BEFORE publishing.
 
@@ -1051,8 +1088,10 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
     # a rendered.ipynb existing on disk does NOT mean the notebook
     # succeeded (nbconvert/papermill can leave one behind after an
     # error) -- only count it if it also produced PNGs or markdown.
-    _, _esmdir, notebooks = parse_mkfigs_sh()
-    pngs_by_nb = assign_pngs_to_notebooks(mdfol, notebooks)
+    _, _esmdir, entries = parse_mkfigs_sh()
+    notebooks = [notebook_stem(entry) for entry in entries]
+    recipes = recipe_stems_in(ofol)
+    pngs_by_nb = assign_pngs_to_notebooks(mdfol, notebooks + recipes)
     local_names: dict[str, str] = {}  # filename -> local md5
     for nb in notebooks:
         rendered = ofol / f"{nb}_rendered.ipynb"
@@ -1064,8 +1103,40 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         for png_name in pngs:
             local_names[png_name] = _md5(mdfol / png_name)
 
-    if not local_names:
-        print(f"No successfully-rendered notebooks found for {ename} -- nothing to check.")
+    checked_recipes = set()
+    missing_local = []
+    for stem in recipes:
+        info = read_marker(ofol, stem)
+        if recipes_mod.marker_status(info) != recipes_mod.PASSED:
+            continue
+        pngs = pngs_by_nb.get(stem, [])
+        n_plots = info.get("n_plots", len(pngs))
+        if not pngs and not n_plots:
+            continue
+        checked_recipes.add(stem)
+        if len(pngs) != n_plots:
+            missing_local.append(f"{stem}: expected {n_plots} PNGs, found {len(pngs)}")
+        zip_name = info.get("provenance_zip") or recipes_mod.provenance_zip_name(stem)
+        if (mdfol / zip_name).is_file():
+            local_names[zip_name] = _md5(mdfol / zip_name)
+        else:
+            missing_local.append(zip_name)
+        for fname in pngs:
+            local_names[fname] = _md5(mdfol / fname)
+
+    # A recipe that was not republished can still have a last successful result
+    # linked from its docs. Match those retained files by ID for this article.
+    retained_ids = set()
+    exp_dir = DOCS_PAGES / "experiments" / ename
+    for stem, figures, details in _recipe_page_pairs(exp_dir):
+        if stem not in checked_recipes and figures.is_file():
+            retained_ids.update(
+                url.rsplit("/", 1)[-1] for url in _recipe_asset_links(figures, details)
+                if _FIGSHARE_FILE_URL.fullmatch(url)
+            )
+
+    if not local_names and not retained_ids and not missing_local:
+        print(f"No successfully-rendered notebooks or recipes found for {ename} -- nothing to check.")
         return
 
     raw_files = uploader._list_remote_files(article_id)
@@ -1088,7 +1159,11 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         else:
             pending.append(fname)
 
-    extra = sorted(set(by_name) - set(local_names))
+    available_ids = {str(f["id"]) for f in raw_files if f.get("status") == "available"}
+    missing.extend(f"Figshare file id {fid} linked from a retained recipe" for fid in sorted(retained_ids - available_ids))
+    extra = sorted({
+        f["name"] for f in raw_files if f["name"] not in local_names and str(f["id"]) not in retained_ids
+    })
 
     dup_report = []
     for fname, local_md5 in sorted(local_names.items()):
@@ -1098,6 +1173,8 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
             continue
         dup_report.append((fname, action, ids, note))
 
+    for name in missing_local:
+        print(f"  MISSING LOCAL  {name}")
     for label, names in (("MISSING", missing), ("PENDING", pending), ("MISMATCH", mismatch)):
         for n in names:
             print(f"  {label:9s} {n}")
@@ -1109,17 +1186,17 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         print(f"  {tag:12s} {fname}  ({note})")
         if action in ("delete_stubs", "delete_older_dupes"):
             for file_id in ids:
-                if fix_duplicates:
+                if fix_duplicates and not dry_run:
                     uploader._delete_remote_file(article_id, file_id)
                 else:
-                    print(f"               -> would delete id {file_id} "
-                          f"(pass --fix-duplicates to actually delete)")
+                    detail = "dry run" if dry_run else "pass --fix-duplicates to actually delete"
+                    print(f"               -> would delete id {file_id} ({detail})")
 
-    problems = missing or pending or mismatch or extra or dup_report
+    problems = missing_local or missing or pending or mismatch or extra or dup_report
     if problems:
         print(f"\n{ename} is NOT ready to publish -- see issues above.")
         sys.exit(1)
-    print(f"\n{ename}: all {len(local_names)} file(s) present and correct, "
+    print(f"\n{ename}: all {len(local_names) + len(retained_ids)} file(s) present and correct, "
           f"no duplicates. Safe to publish.")
 
 
@@ -1470,6 +1547,7 @@ def main() -> None:
                    help="With --check-figshare-integrity: actually delete safe-to-remove "
                         "duplicates (broken stubs, and older copies of an exact duplicate "
                         "matching the local file). Without this, reported but not deleted. "
+                        "Ignored with --dry-run. "
                         "Ambiguous duplicates are never auto-deleted regardless of this flag.")
     args = p.parse_args()
     load_model_identity_from_mkfigs_sh()
@@ -1499,7 +1577,9 @@ def main() -> None:
         return
 
     if args.check_figshare_integrity:
-        check_figshare_integrity_mode(ename, fix_duplicates=args.fix_duplicates)
+        check_figshare_integrity_mode(
+            ename, fix_duplicates=args.fix_duplicates, dry_run=args.dry_run
+        )
         return
 
     mdfol = ofol / "mkmd"
