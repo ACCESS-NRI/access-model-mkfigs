@@ -418,6 +418,77 @@ def test_recipe_without_a_new_run_stays_listed_as_previously_committed(patch_rep
     assert page.read_text() == "committed earlier\n"
 
 
+@pytest.mark.parametrize(
+    ("outcome", "row_status"), [("failed", "❌ No"), ("unknown", "⏭ Not run"), ("no-plots", "❌ No")],
+)
+def test_unsuccessful_recipe_rerun_keeps_latest_status_and_labels_last_good(
+    patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys, outcome, row_status,
+):
+    repo = patch_repo_paths
+    stem = "recipe_demo"
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "first", name=stem)))
+    _run_pushit([])
+    pages = repo / "documentation" / "docs" / "pages"
+    exp = pages / "experiments" / ENAME
+    figures, details = exp / f"{stem}.md", exp / "recipes" / f"{stem}.md"
+    original_pages = [p.read_bytes() for p in (figures, details)]
+    index = pages / "index.md"
+
+    rerun = make_run_dir(tmp_path / "second", name=stem,
+                         plots=() if outcome == "no-plots" else ("diag/png/partial.png",),
+                         success=outcome == "no-plots")
+    if outcome == "unknown":
+        (rerun / "run" / "main_log.txt").unlink()
+    _ingest(repo, "--run-dir", str(rerun))
+    _run_pushit(["--skip-figshare"])
+
+    assert f"| `{stem}` | {row_status} |" in index.read_text()
+    assert "[Last successful figures]" in index.read_text()
+    assert set(_nav(repo)[pushit.RECIPES_CATEGORY][0]) == {f"{stem} (last successful run)"}
+    assert [p.read_bytes() for p in (figures, details)] == original_pages
+
+    ofol = repo / "notebooks" / f"mkfigs_output_{ENAME}"
+    ofol.rename(tmp_path / "previous-output")
+    ofol.mkdir()
+    _run_pushit(["--skip-figshare"])
+    assert f"| `{stem}` | {row_status} |" in index.read_text()
+    assert "[Last successful figures]" in index.read_text()
+
+    capsys.readouterr()
+    _run_pushit(["--check-figshare-integrity"])
+    assert "all 2 file(s) present and correct" in capsys.readouterr().out
+    with patch.object(pushit, "_check_figshare_urls", return_value=True):
+        _run_pushit(["--check-figshare-upload"])
+    assert f"documentation/docs/pages/experiments/{ENAME}/recipe_statuses.json" in capsys.readouterr().out
+
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "recovery", name=stem)))
+    _run_pushit(["--skip-figshare"])
+    assert f"| `{stem}` | ✅ Yes |" in index.read_text()
+    assert json.loads((exp / "recipe_statuses.json").read_text()) == {}
+
+
+def test_first_failed_recipe_is_reported_without_last_good_links(
+    patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys,
+):
+    repo = patch_repo_paths
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "run", name="recipe_bad", success=False)))
+    pages = repo / "documentation" / "docs" / "pages"
+    index = pages / "index.md"
+    before = index.read_bytes()
+
+    _run_pushit(["--dry-run"])
+    assert index.read_bytes() == before
+    assert not (pages / "experiments" / ENAME).exists()
+
+    capsys.readouterr()
+    _run_pushit([])
+    assert "| `recipe_bad` | ❌ No |" in index.read_text()
+    assert "Last successful figures" not in index.read_text()
+    assert pushit.RECIPES_CATEGORY not in _nav(repo)
+    assert "No new figures or provenance to upload" in capsys.readouterr().out
+    assert not fake_figshare._articles
+
+
 def test_notebook_only_repos_are_unchanged(patch_repo_paths):
     repo = patch_repo_paths
     _notebook_output(repo)

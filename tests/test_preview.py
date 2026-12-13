@@ -189,6 +189,27 @@ def test_refresh_preserves_citation_and_uses_local_outputs(
     assert Path(kwargs["cwd"]) == workspace / "notebooks"
 
 
+def test_refresh_resets_recipe_status_to_the_source_snapshot(tmp_path, monkeypatch):
+    repo, nbdir = make_paper(tmp_path)
+    workspace = tmp_path / "paper-preview"
+    (workspace / ".git").mkdir(parents=True)
+    relative = Path("documentation/docs/pages/experiments/test-experiment/recipe_statuses.json")
+    source = repo / relative
+    source.parent.mkdir(parents=True)
+    source.write_text('{"recipe_demo": "failed"}\n')
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(preview.subprocess, "run", fake_run)
+    preview.refresh(repo, nbdir, "test-experiment", workspace)
+    assert (workspace / relative).read_bytes() == source.read_bytes()
+
+    source.unlink()
+    preview.refresh(repo, nbdir, "test-experiment", workspace)
+    assert not (workspace / relative).exists()
+
+
 def test_preview_branch_rejects_organisation_fork(
     tmp_path, monkeypatch
 ):

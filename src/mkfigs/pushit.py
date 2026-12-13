@@ -357,6 +357,7 @@ def build_run_summary(
     source_header: str = "Source",
     recipes: set[str] | frozenset[str] | None = None,
     recipe_categories: dict[str, list[str]] | None = None,
+    last_good_recipes: set[str] | None = None,
 ) -> tuple[str, str]:
     """Return (plain_text_summary, markdown_summary).
 
@@ -406,9 +407,14 @@ def build_run_summary(
 
     recipes = recipes or frozenset()
 
+    last_good_recipes = last_good_recipes or set()
+
     def _links(nb: str) -> str:
         if nb in recipes:
-            return f"[Figures]({exp_dir}/{nb}.md)&nbsp;·&nbsp;[Recipe]({exp_dir}/recipes/{nb}.md)"
+            figures, recipe = ("Last successful figures", "Last successful recipe") if nb in last_good_recipes else (
+                "Figures", "Recipe"
+            )
+            return f"[{figures}]({exp_dir}/{nb}.md)&nbsp;·&nbsp;[{recipe}]({exp_dir}/recipes/{nb}.md)"
         return f"[Figures]({exp_dir}/{nb}.md)&nbsp;·&nbsp;[Notebook]({exp_dir}/notebooks/{nb}/)"  # nbsp: keep on one line
 
     _status: dict[str, tuple[str, str]] = {}   # nb -> (run-success label, links cell)
@@ -417,9 +423,9 @@ def build_run_summary(
     for nb in prev_committed_nbs:
         _status[nb] = ("✅ Yes (earlier run)", _links(nb))
     for nb in failed_nbs:
-        _status[nb] = ("❌ No", "")
+        _status[nb] = ("❌ No", _links(nb) if nb in last_good_recipes else "")
     for nb in not_run_nbs:
-        _status[nb] = ("⏭ Not run", "")
+        _status[nb] = ("⏭ Not run", _links(nb) if nb in last_good_recipes else "")
     all_nbs = ok_nbs + prev_committed_nbs + failed_nbs + not_run_nbs
     if categories or recipes:
         # Stable order across runs: alphabetical within each category table.
@@ -947,6 +953,9 @@ def check_figshare_upload_mode(ename: str) -> None:
         for page in (experiment_docs_dir / f"{rec}.md", experiment_docs_dir / "recipes" / f"{rec}.md"):
             if page.exists():
                 added_files.append(str(page.relative_to(REPO)))
+    statuses_path = experiment_docs_dir / recipes_mod.STATUS_FILE
+    if statuses_path.is_file():
+        added_files.append(str(statuses_path.relative_to(REPO)))
     added_files += [
         urls_json_rel,
         "documentation/docs/pages/index.md",
@@ -1304,6 +1313,7 @@ def update_mkdocs_nav(
     dry_run: bool = False,
     recipes: set[str] | frozenset[str] | None = None,
     recipe_categories: dict[str, list[str]] | None = None,
+    last_good_recipes: set[str] | None = None,
 ) -> None:
     """Add (or replace) per-notebook nav entries in mkdocs.yml.
 
@@ -1358,7 +1368,8 @@ def update_mkdocs_nav(
     recipes = recipes or frozenset()
 
     def _recipe_entry(nb: str) -> dict:
-        return {nb: [{"Summary": f"{exp_dir}/{nb}.md"}, {"Recipe": f"{exp_dir}/recipes/{nb}.md"}]}
+        label = f"{nb} (last successful run)" if last_good_recipes and nb in last_good_recipes else nb
+        return {label: [{"Summary": f"{exp_dir}/{nb}.md"}, {"Recipe": f"{exp_dir}/recipes/{nb}.md"}]}
 
     recipe_groups = group_recipes_by_category([nb for nb in ok_nbs if nb in recipes], recipe_categories)
     if recipe_categories:
@@ -1423,7 +1434,6 @@ def update_top_index(
     creating duplicates.
     """
     top_index = DOCS_PAGES / "index.md"
-    top_index.parent.mkdir(parents=True, exist_ok=True)
 
     # Always refresh the canonical preamble; preserve the experiment blocks
     # that follow the <!-- experiments --> anchor, plus any hand-written
@@ -1518,6 +1528,7 @@ def update_top_index(
     if dry_run:
         print(f"[top-index] DRY RUN: would update {top_index} for {ename}")
     else:
+        top_index.parent.mkdir(parents=True, exist_ok=True)
         top_index.write_text(content)
         print(f"[top-index] Updated {top_index} for experiment {ename}")
 
@@ -1645,6 +1656,8 @@ def main() -> None:
     pngs_by_notebook = assign_pngs_to_notebooks(mdfol, notebooks + recipes) if mdfol.exists() else {}
     recipe_set: set[str] = set(recipes)
     recipe_pages_dir = experiment_docs_dir / "recipes"
+    recipe_status_path = experiment_docs_dir / recipes_mod.STATUS_FILE
+    recipe_statuses = recipes_mod.read_site_statuses(recipe_status_path)
 
     for nb in notebooks:
         rendered = ofol / f"{nb}_rendered.ipynb"
@@ -1674,26 +1687,40 @@ def main() -> None:
         pngs = pngs_by_notebook.get(rec, [])
         if status == recipes_mod.PASSED and pngs:
             ok_nbs.append(rec)
+            recipe_statuses.pop(rec, None)
             label = f"OK      ({len(pngs)} PNG{'s' if len(pngs) != 1 else ''}, recipe)"
         elif status == recipes_mod.UNKNOWN:
             not_run_nbs.append(rec)
+            recipe_statuses[rec] = recipes_mod.UNKNOWN
             label = "NOT RUN (recipe: no outputs)"
         else:
             failed_nbs.append(rec)
+            recipe_statuses[rec] = recipes_mod.FAILED
             label = "FAILED  (recipe failed or no PNGs)"
         print(f"  {label:<34}  {rec}")
+
+    # Carry unsuccessful statuses across clean output workspaces. A configured
+    # notebook can reuse a name for which no recipe artifacts were ever published.
+    for rec in notebooks:
+        recipe_statuses.pop(rec, None)
+    for rec, status in recipe_statuses.items():
+        if rec not in recipe_set:
+            recipe_set.add(rec)
+            (failed_nbs if status == recipes_mod.FAILED else not_run_nbs).append(rec)
 
     # Any previously committed notebooks absent from this run's notebook list.
     _seen = {*ok_nbs, *failed_nbs, *not_run_nbs, *prev_committed_nbs}
     for nb in existing_urls:
         if nb not in _seen:
             prev_committed_nbs.append(nb)
-    # ... and previously committed recipes (their pages are already in the docs tree).
-    if recipe_pages_dir.is_dir():
-        for page in sorted(recipe_pages_dir.glob("*.md")):
-            if page.stem not in _seen:
-                prev_committed_nbs.append(page.stem)
-                recipe_set.add(page.stem)
+    # Keep the last successful pages linked separately from the latest status.
+    last_good_recipes = set()
+    for stem, figures, _ in _recipe_page_pairs(experiment_docs_dir):
+        if stem in recipe_statuses and figures.is_file():
+            last_good_recipes.add(stem)
+        elif stem not in _seen:
+            prev_committed_nbs.append(stem)
+            recipe_set.add(stem)
 
     print()
     notebook_issues = _load_notebook_issues(HERE)
@@ -1734,10 +1761,11 @@ def main() -> None:
         source_header=source_header(shown_sources) if source_cells else "Source",
         recipes=recipe_set,
         recipe_categories=recipe_categories,
+        last_good_recipes=last_good_recipes,
     )
     print(plain_summary)
 
-    if not ok_nbs and not prev_committed_nbs:
+    if not ok_nbs and not prev_committed_nbs and not recipe_statuses:
         print("No successful or previously committed notebooks — nothing to push.")
         return
 
@@ -1803,7 +1831,7 @@ def main() -> None:
         all_notebook_urls["_sources"] = sources
     # Nav includes all notebooks with valid URLs, except those that failed this run.
     failed_set = set(failed_nbs)
-    all_nav_nbs = ok_nbs + [nb for nb in prev_committed_nbs if nb not in failed_set]
+    all_nav_nbs = ok_nbs + [nb for nb in prev_committed_nbs if nb not in failed_set] + sorted(last_good_recipes)
 
     # -----------------------------------------------------------------------
     # Copy files into docs tree
@@ -1871,6 +1899,14 @@ def main() -> None:
         for nb, url in all_notebook_urls.items():
             print(f"    {nb}: {url}")
 
+    # The notebook URL manifest is consumed by Read the Docs as downloads.
+    # Keep recipe statuses separate, and clear stale statuses after recovery.
+    if recipe_statuses or recipe_status_path.is_file():
+        if args.dry_run:
+            print(f"  [recipe statuses] DRY RUN: would write {recipe_status_path}")
+        else:
+            recipe_status_path.write_text(json.dumps(recipe_statuses, indent=2, sort_keys=True) + "\n")
+
     # -----------------------------------------------------------------------
     # Update top-level pages/index.md (authors, run summary, section links)
     # -----------------------------------------------------------------------
@@ -1892,7 +1928,7 @@ def main() -> None:
     # Update mkdocs.yml nav (+ ensure mkdocs-jupyter plugin present)
     # -----------------------------------------------------------------------
     update_mkdocs_nav(ename=ename, ok_nbs=all_nav_nbs, dry_run=args.dry_run, recipes=recipe_set,
-                      recipe_categories=recipe_categories)
+                      recipe_categories=recipe_categories, last_good_recipes=last_good_recipes)
 
     # -----------------------------------------------------------------------
     # Next step: publish on Figshare, then get git commands
@@ -1906,6 +1942,11 @@ def main() -> None:
     elif args.skip_figshare:
         print("Documentation updated locally. Figshare upload skipped.")
         print("No Figshare article was published.")
+    elif recipe_statuses and not ok_nbs:
+        print("Recipe statuses updated. No new figures or provenance to upload.")
+        if all_nav_nbs:
+            print(f"To verify existing public links and get the documentation commit commands:\n"
+                  f"  mkfigs-pushit --check-figshare-upload{_ename_flag}")
     else:
         print("Files uploaded to Figshare and copied into the docs tree.")
         print()

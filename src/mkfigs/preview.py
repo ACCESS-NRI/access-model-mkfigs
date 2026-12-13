@@ -24,6 +24,8 @@ import threading
 import time
 from pathlib import Path
 
+from .recipes import STATUS_FILE
+
 # pushit must run in a fresh interpreter (it reads the paths it works on at import time); skip its NCI-only environment check.
 PUSHIT = ("import sys, mkfigs.pushit as p; p._check_nci_environment = lambda: None; "
           "sys.argv = ['pushit', '--skip-figshare', '--ename', sys.argv[1]]; p.main()")
@@ -69,7 +71,8 @@ def refresh(repo, nbdir, ename, preview_dir):
     else:
         (preview_dir / "CITATION.cff").unlink(missing_ok=True)
     exp = f"docs/pages/experiments/{ename}"
-    for rel in ("mkdocs.yml", "docs/pages/index.md", f"{exp}/notebooks_urls.json"):  # pushit rewrites these: start from the repo's
+    # pushit rewrites these files, so start each refresh from the source copy.
+    for rel in ("mkdocs.yml", "docs/pages/index.md", f"{exp}/notebooks_urls.json", f"{exp}/{STATUS_FILE}"):
         if (docs / rel).exists():
             shutil.copy2(docs / rel, pdocs / rel)
         else:

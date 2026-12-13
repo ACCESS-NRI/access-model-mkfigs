@@ -28,6 +28,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 RUN_MARKER_SUFFIX = "_recipe_run.json"
+STATUS_FILE = "recipe_statuses.json"
 FILLED_SUFFIX = "_recipe_filled.yml"
 PROVENANCE_ZIP_SUFFIX = "_provenance.zip"
 # Marker statuses. "passed" means ESMValTool exited 0 (not that the science was checked).
@@ -71,6 +72,19 @@ def marker_status(info: dict | None) -> str | None:
         return info["status"]
     rc = info.get("returncode")
     return UNKNOWN if rc is None else (PASSED if rc == 0 else FAILED)
+
+
+def read_site_statuses(path: Path) -> dict[str, str]:
+    """Read latest unsuccessful recipe outcomes saved beside the generated pages."""
+    if not path.is_file():
+        return {}
+    try:
+        statuses = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"ERROR: cannot read recipe statuses from {path}: {exc}") from exc
+    if not isinstance(statuses, dict) or any(status not in (FAILED, UNKNOWN) for status in statuses.values()):
+        raise SystemExit(f"ERROR: invalid recipe statuses in {path}")
+    return statuses
 
 
 def recipe_stems_in(ofol: Path | str) -> list[str]:

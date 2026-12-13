@@ -369,14 +369,16 @@ python3 -m mkfigs.pushit --dry-run
   run's recipes, main log, per-plot `*_provenance.xml` and `*_citation.bibtex`, and the diagnostic source
   code when the Studio block has it. ESMValTool's `preproc/` and `work/` data are never copied (for the
   CM3 examples they are about 96% of the 33 GB). A recipe that failed, or has no output, gets only a
-  marker file: the landing page lists it as failed / not run, without figures.
+  marker file. The landing page lists the latest status as failed or not run.
 - **On the website.** Recipes get their own **ESMValTool recipes** section on the landing page and
   group in the nav. Each has a figures page and a recipe page (where it ran, tool versions, diagnostic
   scripts with their hashes, a link to the provenance zip and the filled recipe). Set
   `RECIPE_CATEGORIES` in `mkfigs_issues.py` (sub-heading: list of recipe stems) to split the section
   into sub-groups. `pushit` uploads the PNGs and the zip to the experiment's Figshare article.
-- **Later renders.** Recipe pages stay in the docs tree of the `eval-<ENAME>` branch, so a later render
-  keeps them as *earlier run* without ingesting them again.
+- **Later renders.** Recipe pages stay in the docs tree of the `eval-<ENAME>` branch. If the latest
+  ingested run fails or has no figures, the landing page and navigation identify any retained pages
+  as the last successful result. `recipe_statuses.json` persists unsuccessful statuses across renders
+  in a clean output directory. A new successful run with plots clears the earlier failure status.
 - **Names.** A recipe's page is named after its file (`enso/recipe_enso_feedback.yml` gives
   `recipe_enso_feedback`), so names must be unique, and differ from the notebooks' names. Plain runs of a
   file called `recipe.yml` (Studio's own naming) have no usable name: ingest their Studio block instead.
