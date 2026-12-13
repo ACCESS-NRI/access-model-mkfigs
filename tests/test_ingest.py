@@ -520,6 +520,61 @@ def test_unsuccessful_recipe_rerun_keeps_latest_status_and_labels_last_good(
     assert json.loads((exp / "recipe_statuses.json").read_text()) == {}
 
 
+@pytest.mark.parametrize("restored", [False, True], ids=["clean-output", "restored"])
+def test_recipe_status_update_keeps_published_notebook(
+    patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys, restored,
+):
+    repo = patch_repo_paths
+    ofol = _notebook_output(repo)
+    (ofol / "mkmd" / "SST.md").write_text(f"![SST](/assets/experiments/{ENAME}/SST_01.png)\n")
+    _ingest(repo, "--run-dir", str(make_run_dir(tmp_path / "first", name="recipe_demo")))
+    _run_pushit([])
+
+    pages = repo / "documentation" / "docs" / "pages"
+    exp = pages / "experiments" / ENAME
+    summary = (exp / "SST.md").read_bytes()
+    saved_url = json.loads((exp / "notebooks_urls.json").read_text())["SST"]
+    previous = ofol.rename(tmp_path / "previous-output")
+    if restored:
+        (ofol / "mkmd").mkdir(parents=True)
+        (ofol / "SST_rendered.ipynb").write_bytes((previous / "SST_rendered.ipynb").read_bytes())
+        (ofol / "mkmd" / "SST.md").write_bytes(summary)
+
+    failed = make_run_dir(tmp_path / "rerun", name="recipe_demo", success=False)
+    _ingest(repo, "--run-dir", str(failed))
+    capsys.readouterr()
+    _run_pushit([])
+    assert "Uploading to Figshare" not in capsys.readouterr().out
+    assert (exp / "SST.md").read_bytes() == summary
+    assert json.loads((exp / "notebooks_urls.json").read_text())["SST"] == saved_url
+    index = (pages / "index.md").read_text()
+    assert "| `SST` | ✅ Yes (earlier run) |" in index
+    assert "| `MLD` | ⏭ Not run |" in index
+    assert "| `recipe_demo` | ❌ No |" in index
+    assert "[Last successful figures]" in index
+    assert "SST" in _nav(repo)
+
+    _run_pushit(["--check-figshare-integrity"])
+    assert "all 4 file(s) present and correct" in capsys.readouterr().out
+
+    # A later render may only have the saved status, without the failed run marker.
+    ofol.rename(tmp_path / "rerun-output")
+    ofol.mkdir()
+    _run_pushit(["--skip-figshare"])
+    assert "SST" in _nav(repo)
+    assert "| `recipe_demo` | ❌ No |" in (pages / "index.md").read_text()
+
+    article_id = next(iter(fake_figshare._articles))
+    fake_figshare.seed_file(article_id, "unlinked.png", b"other")
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        _run_pushit(["--check-figshare-integrity"])
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "EXTRA     unlinked.png" in out
+    assert "EXTRA     SST" not in out
+
+
 def test_first_failed_recipe_is_reported_without_last_good_links(
     patch_repo_paths, tmp_path, fake_figshare, figshare_token, capsys,
 ):
