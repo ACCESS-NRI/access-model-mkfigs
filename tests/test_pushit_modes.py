@@ -476,6 +476,71 @@ def test_interrupted_final_cell_does_not_publish_partial_outputs(
     assert f"{ename}/MLD.md" not in (repo / "documentation" / "mkdocs.yml").read_text()
 
 
+@pytest.mark.parametrize("exit_value", ["", "0"], ids=["exit", "exit-zero"])
+def test_clean_exit_only_exempts_its_own_error(tmp_path, exit_value):
+    rendered = tmp_path / "MLD_rendered.ipynb"
+    make_papermill_notebook(rendered, error=(1, "SystemExit", exit_value))
+    assert pushit.notebook_execution_error(rendered) is None
+
+    nb = json.loads(rendered.read_text())
+    # A raises-exception cell can let execution continue after SystemExit.
+    nb["cells"][1]["metadata"]["tags"] = ["raises-exception"]
+    last = nb["cells"][2]
+    last["execution_count"] = 3
+    last["metadata"]["papermill"]["exception"] = True
+    rendered.write_text(json.dumps(nb))
+    assert pushit.notebook_execution_error(rendered) == "In [3] raised an exception"
+
+    last["outputs"] = [{"output_type": "error", "ename": "ValueError", "evalue": "later error"}]
+    rendered.write_text(json.dumps(nb))
+    assert pushit.notebook_execution_error(rendered) == "In [3] ValueError: later error"
+
+
+@pytest.mark.parametrize("tagged", [True, False], ids=["allowed-exit", "later-cell-started"])
+def test_kernel_death_before_count_after_allowed_exit(tmp_path, tagged):
+    rendered = tmp_path / "MLD_rendered.ipynb"
+    make_papermill_notebook(rendered, error=(1, "SystemExit", "0"))
+    nb = json.loads(rendered.read_text())
+    if tagged:
+        nb["cells"][1]["metadata"]["tags"] = ["raises-exception"]
+        nb["cells"][2]["metadata"]["execution"] = {"iopub.status.busy": "2026-11-03T00:02:00Z"}
+    else:
+        nb["cells"][2]["metadata"]["papermill"]["start_time"] = "2026-11-03T00:02:00"
+    rendered.write_text(json.dumps(nb))
+
+    assert pushit.notebook_execution_error(rendered) is not None
+
+
+def test_error_after_clean_exit_is_not_published(patch_repo_paths, fake_figshare, figshare_token, capsys):
+    repo = patch_repo_paths
+    ename = "test_experiment_01"
+    ofol, _ = _seed_notebook_outputs(repo, ename, ["SST", "MLD"])
+    rendered = ofol / "MLD_rendered.ipynb"
+    make_papermill_notebook(rendered, error=(2, "ValueError", "after intentional exit"))
+    nb = json.loads(rendered.read_text())
+    earlier = nb["cells"][1]
+    earlier["metadata"]["tags"] = ["raises-exception"]
+    earlier["outputs"] = [{"output_type": "error", "ename": "SystemExit", "evalue": "0"}]
+    rendered.write_text(json.dumps(nb))
+
+    _run_pushit([])
+
+    assert "In [3] ValueError: after intentional exit" in capsys.readouterr().out
+    uploaded = {f["name"] for aid in fake_figshare._articles for f in fake_figshare.files_for(aid)}
+    assert uploaded == {"SST_01.png", "SST_rendered.ipynb"}
+    _run_pushit(["--check-figshare-integrity"])
+    assert "all 2 file(s) present and correct" in capsys.readouterr().out
+
+    # A prior MLD page must not put this failed render into the suggested git add.
+    docs = repo / "documentation" / "docs" / "pages" / "experiments" / ename
+    (docs / "MLD.md").write_text("# Previous MLD render\n")
+    with patch.object(pushit, "_check_figshare_urls", return_value=True):
+        _run_pushit(["--check-figshare-upload"])
+    commands = capsys.readouterr().out
+    assert "notebooks/SST.ipynb" in commands
+    assert "notebooks/MLD.ipynb" not in commands
+
+
 def test_notebook_that_errors_after_saving_figures_is_failed_not_uploaded(
     patch_repo_paths, fake_figshare, figshare_token, capsys
 ):

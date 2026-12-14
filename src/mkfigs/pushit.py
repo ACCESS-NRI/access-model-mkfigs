@@ -227,18 +227,27 @@ def notebook_execution_error(rendered: Path) -> str | None:
         return f"rendered notebook unreadable ({exc.__class__.__name__})"
 
     code_cells = [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
-    for cell in code_cells:
+    stopped_at = None
+    for index, cell in enumerate(code_cells):
         where = f"In [{cell.get('execution_count') or ' '}]"
+        clean_exit = False
         for out in cell.get("outputs", []):
             if out.get("output_type") != "error":
                 continue
             if out.get("ename") == "SystemExit" and out.get("evalue") in ("", "0"):
-                return None  # deliberate early exit; later cells are meant not to run
+                clean_exit = True
+                continue  # A raises-exception tag can allow subsequent cells to execute.
             ename = out.get("ename") or "Error"
             evalue = (out.get("evalue") or "").strip().split("\n", 1)[0][:160]
             return f"{where} {ename}: {evalue}" if evalue else f"{where} {ename}"
-        if cell.get("metadata", {}).get("papermill", {}).get("exception") is True:
+        metadata = cell.get("metadata", {})
+        record = metadata.get("papermill", {})
+        if clean_exit:
+            stopped_at = None if "raises-exception" in metadata.get("tags", []) else index
+        elif record.get("exception") is True:
             return f"{where} raised an exception"
+        elif cell.get("execution_count") is not None or record.get("start_time"):
+            stopped_at = None  # Execution continued past an earlier clean exit.
 
     papermill_md = nb.get("metadata", {}).get("papermill")
     if papermill_md is None:
@@ -256,6 +265,9 @@ def notebook_execution_error(rendered: Path) -> str | None:
         if started and not finished:
             return f"In [{cell['execution_count']}] started but did not finish (kernel died or cell timed out?)"
 
+    # Only a terminal clean exit excuses the remaining unexecuted cells.
+    if stopped_at is not None:
+        code_cells = code_cells[:stopped_at]
     never_ran = [
         c for c in code_cells
         if c.get("execution_count") is None
