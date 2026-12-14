@@ -17,7 +17,12 @@ import pytest
 
 from mkfigs import pushit
 
-from .conftest import make_papermill_notebook, make_png, make_rendered_notebook
+from .conftest import (
+    make_interrupted_papermill_notebook,
+    make_papermill_notebook,
+    make_png,
+    make_rendered_notebook,
+)
 
 
 def _seed_notebook_outputs(repo: Path, ename: str, notebooks: list[str]):
@@ -422,6 +427,53 @@ def test_notebook_execution_error_skip_execution_and_unreadable(tmp_path):
     truncated = tmp_path / "trunc_rendered.ipynb"
     truncated.write_text('{"cells": [')
     assert "unreadable" in pushit.notebook_execution_error(truncated)
+
+
+@pytest.mark.parametrize("completed", [False, True], ids=["interrupted", "completed"])
+def test_notebook_execution_error_checks_final_cell_completion(tmp_path, completed):
+    """An execution count and papermill end time do not prove completion."""
+    rendered = tmp_path / "MLD_rendered.ipynb"
+    make_interrupted_papermill_notebook(rendered)
+    if completed:
+        nb = json.loads(rendered.read_text())
+        nb["cells"][-1]["metadata"]["execution"].update({
+            "shell.execute_reply": "2026-11-03T00:02:00Z",
+            "iopub.status.idle": "2026-11-03T00:02:00Z",
+        })
+        rendered.write_text(json.dumps(nb))
+
+    reason = pushit.notebook_execution_error(rendered)
+
+    if completed:
+        assert reason is None
+    else:
+        assert reason is not None, "The final cell started but never finished"
+
+
+def test_interrupted_final_cell_does_not_publish_partial_outputs(
+    patch_repo_paths, fake_figshare, figshare_token, capsys
+):
+    """A kernel death after saving figures must not publish those figures."""
+    repo = patch_repo_paths
+    ename = "test_experiment_01"
+    ofol, _ = _seed_notebook_outputs(repo, ename, ["SST", "MLD"])
+    make_interrupted_papermill_notebook(ofol / "MLD_rendered.ipynb")
+
+    _run_pushit([])
+
+    uploaded = {
+        f["name"] for aid in fake_figshare._articles for f in fake_figshare.files_for(aid)
+    }
+    assert "SST_rendered.ipynb" in uploaded
+    assert "SST_01.png" in uploaded
+    assert not any(name.startswith("MLD") for name in uploaded), uploaded
+
+    out = capsys.readouterr().out
+    assert "FAILED  (execution error)" in out
+    exp_docs = repo / "documentation" / "docs" / "pages" / "experiments" / ename
+    assert not (exp_docs / "MLD.md").exists()
+    assert not (repo / "notebooks" / "MLD.ipynb").exists()
+    assert f"{ename}/MLD.md" not in (repo / "documentation" / "mkdocs.yml").read_text()
 
 
 def test_notebook_that_errors_after_saving_figures_is_failed_not_uploaded(

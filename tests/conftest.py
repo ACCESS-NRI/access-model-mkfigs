@@ -539,3 +539,32 @@ def make_papermill_notebook(
         "nbformat": 4, "nbformat_minor": 5,
     }
     path.write_text(json.dumps(nb))
+
+
+def make_interrupted_papermill_notebook(path: Path) -> None:
+    """Write the record left when a kernel dies after its final cell starts.
+
+    Matches the relevant metadata observed with papermill 2.7 / nbclient 0.11:
+    both cells have execution counts and papermill's finalizers mark them
+    completed, with end times and no exception flags. Only the first cell
+    received an execution reply and an idle notification from the kernel.
+    A timeout without an error output can leave the same incomplete record.
+    """
+    make_papermill_notebook(path, n_cells=2)
+    nb = json.loads(path.read_text())
+    for i, cell in enumerate(nb["cells"]):
+        start = f"2026-11-03T00:0{i}:00"
+        end = f"2026-11-03T00:0{i + 1}:00"
+        cell["metadata"]["papermill"].update(
+            start_time=start, end_time=end, exception=False,
+        )
+        cell["metadata"]["execution"] = {
+            "iopub.status.busy": f"{start}Z",
+            "iopub.execute_input": f"{start}Z",
+        }
+        if i == 0:
+            cell["metadata"]["execution"].update({
+                "shell.execute_reply": f"{end}Z",
+                "iopub.status.idle": f"{end}Z",
+            })
+    path.write_text(json.dumps(nb))

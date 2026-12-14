@@ -217,9 +217,9 @@ def notebook_execution_error(rendered: Path) -> str | None:
       ``metadata.papermill.exception`` -- the rule papermill's own
       ``raise_for_execution_errors`` uses for its exit status, including its
       exemption for a deliberate ``sys.exit()`` / ``sys.exit(0)``;
-    * for papermill output only: no ``end_time`` (the job was killed
-      mid-notebook), or non-empty code cells that never ran (the kernel
-      died or a cell timed out, which leaves no error output behind).
+    * for papermill output only: a missing notebook end time, a code
+      cell that never ran, or a cell that started but received neither
+      a kernel reply nor an idle notification.
     """
     try:
         nb = json.loads(rendered.read_text(encoding="utf-8"))
@@ -245,6 +245,17 @@ def notebook_execution_error(rendered: Path) -> str | None:
         return None  # not papermill output: error outputs are the only record
     if not papermill_md.get("end_time"):
         return "did not finish (job killed or out of walltime?)"
+    # Papermill can write an end time even after a timeout or kernel death.
+    # Older notebooks may have no timing data at all.
+    for cell in code_cells:
+        timing = cell.get("metadata", {}).get("execution", {})
+        if cell.get("execution_count") is None or "skip-execution" in cell.get("metadata", {}).get("tags", []):
+            continue
+        started = timing.get("iopub.execute_input") or timing.get("iopub.status.busy")
+        finished = timing.get("shell.execute_reply") or timing.get("iopub.status.idle")
+        if started and not finished:
+            return f"In [{cell['execution_count']}] started but did not finish (kernel died or cell timed out?)"
+
     never_ran = [
         c for c in code_cells
         if c.get("execution_count") is None
