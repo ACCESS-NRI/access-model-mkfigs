@@ -2,6 +2,12 @@
 History
 =======
 
+Unreleased
+----------
+
+* Report interrupted papermill cells as execution failures even when they have execution counts.
+* Keep checking for later notebook errors after a clean ``SystemExit``.
+
 v0.1.0 (2026-11-10)
 -------------------
 
