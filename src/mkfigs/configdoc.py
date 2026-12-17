@@ -707,10 +707,12 @@ class FigshareUploader:
             return results
 
         ofol = os.path.dirname(os.path.normpath(self.mdfol))
+        # ESMValTool recipes (mkfigs.recipes) own PNGs the same way notebooks do; their run marker stands in for the
+        # rendered notebook.
         all_notebook_names = [
-            f[: -len("_rendered.ipynb")]
+            f[: -len("_rendered.ipynb")] if f.endswith("_rendered.ipynb") else f[: -len("_recipe_run.json")]
             for f in os.listdir(ofol)
-            if f.endswith("_rendered.ipynb")
+            if f.endswith(("_rendered.ipynb", "_recipe_run.json"))
         ] if os.path.isdir(ofol) else [nb_name]
         if nb_name not in all_notebook_names:
             all_notebook_names.append(nb_name)

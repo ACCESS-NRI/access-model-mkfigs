@@ -189,6 +189,27 @@ def test_refresh_preserves_citation_and_uses_local_outputs(
     assert Path(kwargs["cwd"]) == workspace / "notebooks"
 
 
+def test_refresh_resets_recipe_status_to_the_source_snapshot(tmp_path, monkeypatch):
+    repo, nbdir = make_paper(tmp_path)
+    workspace = tmp_path / "paper-preview"
+    (workspace / ".git").mkdir(parents=True)
+    relative = Path("documentation/docs/pages/experiments/test-experiment/recipe_statuses.json")
+    source = repo / relative
+    source.parent.mkdir(parents=True)
+    source.write_text('{"recipe_demo": "failed"}\n')
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(preview.subprocess, "run", fake_run)
+    preview.refresh(repo, nbdir, "test-experiment", workspace)
+    assert (workspace / relative).read_bytes() == source.read_bytes()
+
+    source.unlink()
+    preview.refresh(repo, nbdir, "test-experiment", workspace)
+    assert not (workspace / relative).exists()
+
+
 def test_preview_branch_rejects_organisation_fork(
     tmp_path, monkeypatch
 ):
@@ -208,3 +229,15 @@ def test_preview_branch_rejects_organisation_fork(
 
     with pytest.raises(SystemExit, match="refusing"):
         preview_branch.main()
+
+
+def test_preview_branch_makes_asset_links_relative_at_each_depth(tmp_path):
+    """Figure pages sit three levels below the site root, ESMValTool recipe pages four."""
+    pages = tmp_path / "pages"
+    exp = pages / "experiments" / "test-experiment"
+    (exp / "recipes").mkdir(parents=True)
+    (exp / "SST.md").write_text("![a](/assets/experiments/test-experiment/SST_01.png)\n")
+    (exp / "recipes" / "r.md").write_text("[zip](/assets/experiments/test-experiment/r_provenance.zip)\n")
+    preview_branch.relative_asset_links(pages, "test-experiment")
+    assert (exp / "SST.md").read_text() == "![a](../../../assets/experiments/test-experiment/SST_01.png)\n"
+    assert (exp / "recipes" / "r.md").read_text() == "[zip](../../../../assets/experiments/test-experiment/r_provenance.zip)\n"

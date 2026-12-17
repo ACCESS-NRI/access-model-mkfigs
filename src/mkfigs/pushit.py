@@ -54,6 +54,8 @@ from ._sources import authors_md as cff_authors_md  # update_top_index has an `a
 from .configdoc import figshare_upload_and_rewrite, assign_pngs_to_notebooks, FigshareUploader, _md5
 from .configdoc import get_docs_url, get_model_name, get_repo_slug, get_repo_url
 from ._paths import find_notebooks_dir, find_repo_root
+from . import recipes as recipes_mod
+from .recipes import read_marker, recipe_stems_in, write_recipe_page
 
 
 def _check_nci_environment() -> None:
@@ -101,6 +103,16 @@ def _load_notebook_categories(notebooks_dir: Path) -> dict[str, list[int | str]]
     return getattr(_load_mkfigs_issues_module(notebooks_dir), "CATEGORIES", {})
 
 
+def _load_recipe_categories(notebooks_dir: Path) -> dict[str, list[str]]:
+    """Load the optional RECIPE_CATEGORIES dict from mkfigs_issues.py.
+
+    RECIPE_CATEGORIES maps a sub-heading to a list of recipe stems; the recipes are then shown as
+    sub-groups of the "ESMValTool recipes" section and nav group (see group_recipes_by_category).
+    Returns {} when absent: one flat recipe table and nav group.
+    """
+    return getattr(_load_mkfigs_issues_module(notebooks_dir), "RECIPE_CATEGORIES", {})
+
+
 def _load_categories_source(notebooks_dir: Path) -> str | None:
     """Load the optional CATEGORIES_SOURCE URL (the issue the categories mirror)."""
     return getattr(_load_mkfigs_issues_module(notebooks_dir), "CATEGORIES_SOURCE", None)
@@ -130,6 +142,18 @@ def parse_mkfigs_sh() -> tuple[str, str, list[str]]:
     if not esmdir:
         sys.exit("ERROR: could not find an uncommented ESMDIR= line in mkfigs.sh")
 
+    # mkfigs.sh templates sometimes write ESMDIR=.../${ENAME}/datastore.json so a
+    # new experiment block can be added by just uncommenting an ENAME= line above
+    # it. Bash resolves that at run time; this regex parser doesn't, so without
+    # this substitution the literal "${ENAME}" (or "$ENAME") ends up in ESMDIR
+    # instead of the actual experiment path.
+    esmdir = esmdir.replace("${ENAME}", ename).replace("$ENAME", ename)
+
+    return ename, esmdir, parse_notebook_entries(text)
+
+
+def parse_notebook_entries(text: str) -> list[str]:
+    """Return the local and submodule notebook entries in mkfigs.sh."""
     def _array_items(body: str) -> list[str]:
         items = []
         for raw in body.splitlines():
@@ -158,15 +182,7 @@ def parse_mkfigs_sh() -> tuple[str, str, list[str]]:
             sys.exit(f"ERROR: mkfigs.sh has {prefix}_array but no {prefix}_dir= line saying where its notebooks are")
         nb_dir = dirs[-1].strip("\"'").rstrip("/")
         notebooks += [f"{nb_dir}/{nb}" for nb in _array_items(m.group(2))]
-
-    # mkfigs.sh templates sometimes write ESMDIR=.../${ENAME}/datastore.json so a
-    # new experiment block can be added by just uncommenting an ENAME= line above
-    # it. Bash resolves that at run time; this regex parser doesn't, so without
-    # this substitution the literal "${ENAME}" (or "$ENAME") ends up in ESMDIR
-    # instead of the actual experiment path.
-    esmdir = esmdir.replace("${ENAME}", ename).replace("$ENAME", ename)
-
-    return ename, esmdir, notebooks
+    return notebooks
 
 
 HERE = _find_notebooks_dir()
@@ -178,12 +194,12 @@ MKDOCS_YML = REPO / "documentation" / "mkdocs.yml"
 _IDENTITY_VARS = ("MKFIGS_MODEL_NAME", "MKFIGS_REPO_URL", "MKFIGS_DOCS_URL")
 
 
-def load_model_identity_from_mkfigs_sh() -> None:
+def load_model_identity_from_mkfigs_sh(sh: Path | None = None) -> None:
     """Set MKFIGS_MODEL_NAME / MKFIGS_REPO_URL / MKFIGS_DOCS_URL from mkfigs.sh's export lines, unless already set.
 
     mkfigs.sh only exports them inside the batch job; pushit runs on a login node.
     """
-    sh = HERE / "mkfigs.sh"
+    sh = sh or HERE / "mkfigs.sh"
     if not sh.exists():
         return
     found: dict[str, str] = {}
@@ -207,7 +223,40 @@ def get_authors_md() -> str:
 # ---------------------------------------------------------------------------
 STATUS_HEADER = "Notebook run success?"
 UNCATEGORISED = "Miscellaneous"
+# ESMValTool recipes always get their own landing-page section and nav group, after the notebook categories.
+RECIPES_CATEGORY = "ESMValTool recipes"
+# Sub-group for recipes not listed in RECIPE_CATEGORIES (only used when RECIPE_CATEGORIES is set).
+UNCATEGORISED_RECIPES = "Other recipes"
 _ISSUE_NUM_RE = re.compile(r"/issues/(\d+)\b")
+
+
+def group_recipes_by_category(
+    recipes: list[str], recipe_categories: dict[str, list[str]] | None, warn: bool = False,
+) -> dict[str, list[str]]:
+    """Split recipe stems into RECIPE_CATEGORIES sub-groups, in RECIPE_CATEGORIES order.
+
+    A recipe listed under several sub-groups goes to the first. Recipes not listed go to
+    UNCATEGORISED_RECIPES (last). Empty sub-groups are dropped. Each group is sorted alphabetically.
+    Without RECIPE_CATEGORIES everything is one group named RECIPES_CATEGORY.
+    """
+    ordered = sorted(recipes, key=str.lower)
+    if not recipe_categories:
+        return {RECIPES_CATEGORY: ordered} if ordered else {}
+    grouped: dict[str, list[str]] = {}
+    placed: set[str] = set()
+    for cat, stems in recipe_categories.items():
+        members = [r for r in ordered if r in stems and r not in placed]
+        placed.update(members)
+        if members:
+            grouped.setdefault(cat, []).extend(members)
+    rest = [r for r in ordered if r not in placed]
+    if rest:
+        if warn:
+            for r in rest:
+                print(f"[categories] recipe '{r}' is not in RECIPE_CATEGORIES; listing it under "
+                      f"'{UNCATEGORISED_RECIPES}'.")
+        grouped.setdefault(UNCATEGORISED_RECIPES, []).extend(rest)
+    return grouped
 
 
 def _category_anchor(name: str) -> str:
@@ -306,8 +355,18 @@ def build_run_summary(
     source_cells: dict[str, str] | None = None,
     sources_note: str = "",
     source_header: str = "Source",
+    recipes: set[str] | frozenset[str] | None = None,
+    recipe_categories: dict[str, list[str]] | None = None,
+    last_good_recipes: set[str] | None = None,
 ) -> tuple[str, str]:
     """Return (plain_text_summary, markdown_summary).
+
+    ``recipes`` (optional) is the subset of the stems that are ESMValTool recipes
+    rather than notebooks: they get a "Recipe" link instead of a "Notebook" link,
+    and the table headings say "Notebook / recipe" so both kinds read naturally.
+    Recipes always get their own "ESMValTool recipes" section (before Miscellaneous), whatever CATEGORIES says.
+    ``recipe_categories`` (optional, RECIPE_CATEGORIES in mkfigs_issues.py) splits that section into one
+    sub-headed table per sub-group (see group_recipes_by_category).
 
     ``notebook_issues`` maps notebook stem to a Markdown GitHub issue string,
     loaded from mkfigs_issues.py in the paper repo's notebooks/ directory.
@@ -346,7 +405,16 @@ def build_run_summary(
     # Markdown for pages/index.md — links included in table so no separate Sections block needed
     exp_dir = f"experiments/{ename}"
 
+    recipes = recipes or frozenset()
+
+    last_good_recipes = last_good_recipes or set()
+
     def _links(nb: str) -> str:
+        if nb in recipes:
+            figures, recipe = ("Last successful figures", "Last successful recipe") if nb in last_good_recipes else (
+                "Figures", "Recipe"
+            )
+            return f"[{figures}]({exp_dir}/{nb}.md)&nbsp;·&nbsp;[{recipe}]({exp_dir}/recipes/{nb}.md)"
         return f"[Figures]({exp_dir}/{nb}.md)&nbsp;·&nbsp;[Notebook]({exp_dir}/notebooks/{nb}/)"  # nbsp: keep on one line
 
     _status: dict[str, tuple[str, str]] = {}   # nb -> (run-success label, links cell)
@@ -355,18 +423,21 @@ def build_run_summary(
     for nb in prev_committed_nbs:
         _status[nb] = ("✅ Yes (earlier run)", _links(nb))
     for nb in failed_nbs:
-        _status[nb] = ("❌ No", "")
+        _status[nb] = ("❌ No", _links(nb) if nb in last_good_recipes else "")
     for nb in not_run_nbs:
-        _status[nb] = ("⏭ Not run", "")
+        _status[nb] = ("⏭ Not run", _links(nb) if nb in last_good_recipes else "")
     all_nbs = ok_nbs + prev_committed_nbs + failed_nbs + not_run_nbs
-    if categories:
+    if categories or recipes:
         # Stable order across runs: alphabetical within each category table.
         all_nbs = sorted(all_nbs, key=str.lower)
+
+    first_col = "Notebook / recipe" if recipes else "Notebook"
+    run_col = "Notebooks / recipes run" if recipes else "Notebooks run"
 
     def _table(nbs: list[str]) -> str:
         if source_cells:
             return (
-                f"| Notebook | {STATUS_HEADER} | {source_header} | GitHub Issue(s) | Links |\n"
+                f"| {first_col} | {STATUS_HEADER} | {source_header} | GitHub Issue(s) | Links |\n"
                 "|---|---|---|---|---|\n"
                 + "\n".join(
                     f"| `{nb}` | {_status[nb][0]} | {source_cells.get(nb, '')} "
@@ -376,7 +447,7 @@ def build_run_summary(
                 + "\n"
             )
         return (
-            f"| Notebook | {STATUS_HEADER} | GitHub Issue(s) | Links |\n"
+            f"| {first_col} | {STATUS_HEADER} | GitHub Issue(s) | Links |\n"
             "|---|---|---|---|\n"
             + "\n".join(
                 f"| `{nb}` | {_status[nb][0]} | {notebook_issues.get(nb, '')} | {_status[nb][1]} |"
@@ -385,15 +456,33 @@ def build_run_summary(
             + "\n"
         )
 
-    if categories:
-        grouped = group_notebooks_by_category(all_nbs, notebook_issues, categories, warn=True)
+    if categories or recipes:
+        notebooks_only = [nb for nb in all_nbs if nb not in recipes]
+        grouped = (group_notebooks_by_category(notebooks_only, notebook_issues, categories, warn=True)
+                   if categories else ({"Notebooks": notebooks_only} if notebooks_only else {}))
+        recipe_rows = [nb for nb in all_nbs if nb in recipes]
+        recipe_groups = group_recipes_by_category(recipe_rows, recipe_categories, warn=True)
+        if recipe_rows:  # own section, before Miscellaneous
+            misc = grouped.pop(UNCATEGORISED, None)
+            grouped[RECIPES_CATEGORY] = recipe_rows
+            if misc:
+                grouped[UNCATEGORISED] = misc
         jump = " · ".join(
             f"[{cat}](#{_category_anchor(cat)}) ({len(nbs)})" for cat, nbs in grouped.items()
         )
-        # Avoid Jinja's "{#" comment delimiter when mkdocs-macros renders this Markdown.
+
+        def _section(cat: str, nbs: list[str]) -> str:
+            # Avoid Jinja's "{#" comment delimiter when mkdocs-macros renders this Markdown.
+            head = f'### {cat} {{id="{_category_anchor(cat)}"}}\n\n'
+            if cat == RECIPES_CATEGORY and recipe_categories:
+                return head + "\n".join(
+                    f'#### {sub} {{id="{_category_anchor("recipes " + sub)}"}}\n\n{_table(rs)}'
+                    for sub, rs in recipe_groups.items()
+                )
+            return head + _table(nbs)
+
         tables_md = f"**Jump to:** {jump}\n\n" + "\n".join(
-            f'### {cat} {{id="{_category_anchor(cat)}"}}\n\n{_table(nbs)}'
-            for cat, nbs in grouped.items()
+            _section(cat, nbs) for cat, nbs in grouped.items()
         )
     else:
         tables_md = _table(all_nbs)
@@ -412,7 +501,7 @@ def build_run_summary(
         _by_run.setdefault((_nb_times[nb], _nb_versions[nb]), []).append(nb)
 
     run_time_md = (
-        "| Date | Notebooks run | access-model-mkfigs |\n"
+        f"| Date | {run_col} | access-model-mkfigs |\n"
         "|---|---|---|\n"
         + "\n".join(
             f"| {t} | {', '.join('`' + nb + '`' for nb in sorted(nbs))} | {_mkfigs_version_md(v)} |"
@@ -466,9 +555,13 @@ def _get_figshare_article_url(mdfol: Path, ename: str) -> str | None:
 # Figshare upload (per notebook: PNGs + rendered notebook with outputs)
 # ---------------------------------------------------------------------------
 def upload_figshare_for_notebook(
-    mdfol: Path, ofol: Path, ename: str, nb_name: str, token: str
+    mdfol: Path, ofol: Path, ename: str, nb_name: str, token: str, is_recipe: bool = False
 ) -> str | None:
     """Upload PNGs + the fully rendered notebook for *nb_name* to figshare.
+
+    With *is_recipe* (an ESMValTool recipe, see mkfigs.recipes) there is no rendered
+    notebook: only the PNGs are uploaded and the markdown rewritten (the recipe's provenance
+    zip goes up separately, see upload_figshare_recipe_zip). Returns None for a recipe.
 
     The rendered notebook (``<ofol>/<nb_name>_rendered.ipynb``) still has its
     cell outputs intact at this point — mkfigs_run.py strips them only for the
@@ -480,7 +573,9 @@ def upload_figshare_for_notebook(
     """
 
     nb_path = ofol / f"{nb_name}_rendered.ipynb"
-    if not nb_path.exists():
+    if is_recipe:
+        nb_path = None
+    elif not nb_path.exists():
         print(f"[figshare] WARNING: rendered notebook not found: {nb_path}")
         nb_path = None
 
@@ -519,6 +614,24 @@ def upload_figshare_for_notebook(
         print(f"[figshare] Article: {article_url}")
 
     return url_map.get("_notebook")
+
+
+def upload_figshare_recipe_zip(mdfol: Path, ename: str, stem: str, token: str) -> str | None:
+    """Upload an ESMValTool recipe's provenance zip (written by mkfigs.ingest) to the experiment's article.
+
+    Returns its download URL, or None if the recipe has no zip or the upload failed.
+    """
+    info = read_marker(mdfol.parent, stem) or {}
+    zpath = mdfol / info["provenance_zip"] if info.get("provenance_zip") else None
+    if zpath is None or not zpath.is_file():
+        return None
+    try:
+        url = FigshareUploader(token, ename, str(mdfol)).upload(str(zpath))
+    except Exception as exc:
+        print(f"[figshare] ERROR: uploading {zpath.name} raised an exception: {exc}")
+        return None
+    print(f"[figshare] {zpath.name} → {url}")
+    return url
 
 
 # ---------------------------------------------------------------------------
@@ -703,6 +816,63 @@ def rtd_version_url(tag: str) -> str:
     return f"{get_docs_url()}{re.sub(r'[^a-z0-9._-]', '', tag.lower())}/"
 
 
+_FIGSHARE_FILE_URL = re.compile(r"https://ndownloader\.figshare\.com/files/\d+")
+
+
+def _recipe_page_pairs(experiment_docs_dir: Path):
+    for recipe_page in sorted((experiment_docs_dir / "recipes").glob("*.md")):
+        yield recipe_page.stem, experiment_docs_dir / recipe_page.name, recipe_page
+
+
+def _figure_links(page: Path) -> list[str]:
+    """Extract the image targets written by MkmdWriter, excluding URLs in captions."""
+    return re.findall(r"^!\[.*\]\(([^)\n]+)\)", page.read_text(), re.MULTILINE)
+
+
+def _recipe_links_for_checks(exp_dir: Path, ofol: Path) -> tuple[dict[str, list[str]], list[str]]:
+    """Check both generated pages, including earlier runs whose markers are gone."""
+    counts = {}
+    for stem in recipe_stems_in(ofol):
+        info = read_marker(ofol, stem)
+        if recipes_mod.marker_status(info) == recipes_mod.PASSED and info.get("n_plots"):
+            counts[stem] = info["n_plots"]
+
+    stems = set(counts)
+    stems.update(page.stem for page in (exp_dir / "recipes").glob("*.md"))
+    index = exp_dir.parent.parent / "index.md"
+    if index.is_file():
+        # The landing page also identifies recipes whose details page has disappeared.
+        pattern = r"\]\(experiments/" + re.escape(exp_dir.name) + r"/recipes/([^/\n]+?)\.md\)"
+        stems.update(re.findall(pattern, index.read_text()))
+
+    links = {}
+    errors = []
+    for stem in sorted(stems):
+        figures = exp_dir / f"{stem}.md"
+        details = exp_dir / "recipes" / f"{stem}.md"
+        missing = [str(page.relative_to(exp_dir)) for page in (figures, details) if not page.is_file()]
+        if missing:
+            errors.append(f"Incomplete recipe {stem}: missing {', '.join(missing)}")
+            continue
+
+        # Only links generated by mkfigs count, not citations in the filled YAML.
+        images = _figure_links(figures)
+        header = details.read_text().split("\n## Recipe\n", 1)[0]
+        recorded = re.search(r"^\| Plots \| (\d+) \|$", header, re.MULTILINE)
+        expected = counts.get(stem, int(recorded.group(1)) if recorded else len(images))
+        if not images or len(images) != expected:
+            errors.append(f"Incomplete recipe {stem}: expected {expected} plot links, found {len(images)}")
+        archive = re.search(r"^\*\*Provenance:\*\* \[[^]\n]+\]\(([^)\n]+)\)", header, re.MULTILINE)
+        if not archive:
+            errors.append(f"Incomplete recipe {stem}: missing provenance ZIP link")
+            continue
+        links[stem] = [*images, archive.group(1)]
+        for url in links[stem]:
+            if not _FIGSHARE_FILE_URL.fullmatch(url):
+                errors.append(f"Incomplete recipe {stem}: expected a Figshare link for {url}")
+    return links, errors
+
+
 def check_figshare_upload_mode(ename: str) -> None:
     """--check-figshare-upload: verify all Figshare URLs then print git commands.
 
@@ -729,10 +899,20 @@ def check_figshare_upload_mode(ename: str) -> None:
     else:
         print(f"WARNING: {urls_json} not found — run mkfigs-pushit first.")
 
+    ofol = HERE / f"mkfigs_output_{ename}"
+    recipe_links, errors = _recipe_links_for_checks(experiment_docs_dir, ofol)
+    if errors:
+        for error in errors:
+            print(error)
+        sys.exit(1)
+    for stem, links in recipe_links.items():
+        for url in links:
+            _add(f"recipe    {stem}/{url.rsplit('/', 1)[-1]}", url)
+
     for md_file in sorted(experiment_docs_dir.glob("*.md")):
-        for url in re.findall(
-            r'https://ndownloader\.figshare\.com/files/\d+', md_file.read_text()
-        ):
+        if md_file.stem in recipe_links:
+            continue
+        for url in _FIGSHARE_FILE_URL.findall(md_file.read_text()):
             file_id = url.rsplit("/", 1)[-1]
             _add(f"image     {md_file.stem}/{file_id}", url)
 
@@ -754,7 +934,6 @@ def check_figshare_upload_mode(ename: str) -> None:
     # Reconstruct the git commands.
     _, esmdir, notebooks = parse_mkfigs_sh()
     notebooks = [notebook_stem(nb) for nb in notebooks]
-    ofol = HERE / f"mkfigs_output_{ename}"
     sources = load_sources(ofol / "mkmd", urls_json)
     ok_nbs = [
         nb for nb in notebooks
@@ -799,6 +978,14 @@ def check_figshare_upload_mode(ename: str) -> None:
         for nb in ok_nbs
         if (experiment_docs_dir / f"{nb}.md").exists()
     ]
+    # ESMValTool recipes (mkfigs.ingest): their figure page and recipe page (no notebook to add).
+    for rec in recipe_stems_in(ofol):
+        for page in (experiment_docs_dir / f"{rec}.md", experiment_docs_dir / "recipes" / f"{rec}.md"):
+            if page.exists():
+                added_files.append(str(page.relative_to(REPO)))
+    statuses_path = experiment_docs_dir / recipes_mod.STATUS_FILE
+    if statuses_path.is_file():
+        added_files.append(str(statuses_path.relative_to(REPO)))
     added_files += [
         urls_json_rel,
         "documentation/docs/pages/index.md",
@@ -878,7 +1065,9 @@ def _classify_duplicates(entries: list[dict], local_md5: str):
     return (None, [], "")
 
 
-def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> None:
+def check_figshare_integrity_mode(
+    ename: str, fix_duplicates: bool = False, *, dry_run: bool = False
+) -> None:
     """--check-figshare-integrity: verify uploads are complete and
     duplicate-free, BEFORE publishing.
 
@@ -938,8 +1127,10 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
     # a rendered.ipynb existing on disk does NOT mean the notebook
     # succeeded (nbconvert/papermill can leave one behind after an
     # error) -- only count it if it also produced PNGs or markdown.
-    _, _esmdir, notebooks = parse_mkfigs_sh()
-    pngs_by_nb = assign_pngs_to_notebooks(mdfol, notebooks)
+    _, _esmdir, entries = parse_mkfigs_sh()
+    notebooks = [notebook_stem(entry) for entry in entries]
+    recipes = recipe_stems_in(ofol)
+    pngs_by_nb = assign_pngs_to_notebooks(mdfol, notebooks + recipes)
     local_names: dict[str, str] = {}  # filename -> local md5
     for nb in notebooks:
         rendered = ofol / f"{nb}_rendered.ipynb"
@@ -951,8 +1142,56 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         for png_name in pngs:
             local_names[png_name] = _md5(mdfol / png_name)
 
-    if not local_names:
-        print(f"No successfully-rendered notebooks found for {ename} -- nothing to check.")
+    checked_recipes = set()
+    missing_local = []
+    for stem in recipes:
+        info = read_marker(ofol, stem)
+        if recipes_mod.marker_status(info) != recipes_mod.PASSED:
+            continue
+        pngs = pngs_by_nb.get(stem, [])
+        n_plots = info.get("n_plots", len(pngs))
+        if not pngs and not n_plots:
+            continue
+        checked_recipes.add(stem)
+        if len(pngs) != n_plots:
+            missing_local.append(f"{stem}: expected {n_plots} PNGs, found {len(pngs)}")
+        zip_name = info.get("provenance_zip") or recipes_mod.provenance_zip_name(stem)
+        if (mdfol / zip_name).is_file():
+            local_names[zip_name] = _md5(mdfol / zip_name)
+        else:
+            missing_local.append(zip_name)
+        for fname in pngs:
+            local_names[fname] = _md5(mdfol / fname)
+
+    # A recipe that was not republished can still have a last successful result
+    # linked from its docs. Match those retained files by ID for this article.
+    exp_dir = DOCS_PAGES / "experiments" / ename
+    recipe_links, errors = _recipe_links_for_checks(exp_dir, ofol)
+    missing_local.extend(errors)
+    retained_ids = {
+        url.rsplit("/", 1)[-1] for stem, links in recipe_links.items()
+        if stem not in checked_recipes for url in links if _FIGSHARE_FILE_URL.fullmatch(url)
+    }
+
+    # Recipe updates can reuse notebook pages without regenerating their PNGs.
+    # Only retain IDs referenced by that experiment's saved notebook and page.
+    manifest = exp_dir / "notebooks_urls.json"
+    if manifest.is_file() and (recipes or recipe_links or (exp_dir / recipes_mod.STATUS_FILE).is_file()):
+        saved = json.loads(manifest.read_text())
+        for nb, url in saved.items():
+            page = exp_dir / f"{nb}.md"
+            if nb.startswith("_") or pngs_by_nb.get(nb) or not page.is_file():
+                continue
+            if not isinstance(url, str) or not _FIGSHARE_FILE_URL.fullmatch(url):
+                continue
+            if f"{nb}_rendered.ipynb" not in local_names:
+                retained_ids.add(url.rsplit("/", 1)[-1])
+            for link in _figure_links(page):
+                if _FIGSHARE_FILE_URL.fullmatch(link):
+                    retained_ids.add(link.rsplit("/", 1)[-1])
+
+    if not local_names and not retained_ids and not missing_local:
+        print(f"No successfully-rendered notebooks or recipes found for {ename} -- nothing to check.")
         return
 
     raw_files = uploader._list_remote_files(article_id)
@@ -960,7 +1199,7 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
     for f in raw_files:
         by_name.setdefault(f["name"], []).append(f)
 
-    print(f"\nChecking {len(local_names)} file(s) for {ename} against article {article_id}...\n")
+    print(f"\nChecking {len(local_names) + len(retained_ids)} file(s) for {ename} against article {article_id}...\n")
 
     missing, pending, mismatch = [], [], []
     for fname, local_md5 in sorted(local_names.items()):
@@ -975,7 +1214,11 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         else:
             pending.append(fname)
 
-    extra = sorted(set(by_name) - set(local_names))
+    available_ids = {str(f["id"]) for f in raw_files if f.get("status") == "available"}
+    missing.extend(f"Figshare file id {fid} linked from a retained result" for fid in sorted(retained_ids - available_ids))
+    extra = sorted({
+        f["name"] for f in raw_files if f["name"] not in local_names and str(f["id"]) not in retained_ids
+    })
 
     dup_report = []
     for fname, local_md5 in sorted(local_names.items()):
@@ -985,6 +1228,8 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
             continue
         dup_report.append((fname, action, ids, note))
 
+    for name in missing_local:
+        print(f"  MISSING LOCAL  {name}")
     for label, names in (("MISSING", missing), ("PENDING", pending), ("MISMATCH", mismatch)):
         for n in names:
             print(f"  {label:9s} {n}")
@@ -996,17 +1241,17 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         print(f"  {tag:12s} {fname}  ({note})")
         if action in ("delete_stubs", "delete_older_dupes"):
             for file_id in ids:
-                if fix_duplicates:
+                if fix_duplicates and not dry_run:
                     uploader._delete_remote_file(article_id, file_id)
                 else:
-                    print(f"               -> would delete id {file_id} "
-                          f"(pass --fix-duplicates to actually delete)")
+                    detail = "dry run" if dry_run else "pass --fix-duplicates to actually delete"
+                    print(f"               -> would delete id {file_id} ({detail})")
 
-    problems = missing or pending or mismatch or extra or dup_report
+    problems = missing_local or missing or pending or mismatch or extra or dup_report
     if problems:
         print(f"\n{ename} is NOT ready to publish -- see issues above.")
         sys.exit(1)
-    print(f"\n{ename}: all {len(local_names)} file(s) present and correct, "
+    print(f"\n{ename}: all {len(local_names) + len(retained_ids)} file(s) present and correct, "
           f"no duplicates. Safe to publish.")
 
 
@@ -1108,8 +1353,23 @@ def _ensure_mkdocs_jupyter_plugin(data: dict) -> dict:
     return data
 
 
-def update_mkdocs_nav(ename: str, ok_nbs: list[str], dry_run: bool = False) -> None:
+def update_mkdocs_nav(
+    ename: str,
+    ok_nbs: list[str],
+    dry_run: bool = False,
+    recipes: set[str] | frozenset[str] | None = None,
+    recipe_categories: dict[str, list[str]] | None = None,
+    last_good_recipes: set[str] | None = None,
+) -> None:
     """Add (or replace) per-notebook nav entries in mkdocs.yml.
+
+    Stems in *recipes* (ESMValTool recipes) go in one "ESMValTool recipes" group after the notebooks, each with a
+    "Recipe" page instead of a notebook, split into RECIPE_CATEGORIES sub-groups when ``recipe_categories`` is given:
+
+      - ESMValTool recipes:
+          - <recipe>:
+              - Summary: pages/experiments/<ename>/<recipe>.md
+              - Recipe:  pages/experiments/<ename>/recipes/<recipe>.md
 
     Each notebook gets a top-level entry with summary and notebook sub-pages:
 
@@ -1133,30 +1393,45 @@ def update_mkdocs_nav(ename: str, ok_nbs: list[str], dry_run: bool = False) -> N
 
     exp_dir = f"pages/experiments/{ename}"
 
-    def _is_experiment_entry(item: dict) -> bool:
-        """True for old-style 'Evaluation figures' sections and per-notebook entries
-        whose paths belong to pages/experiments/ (from any previous run)."""
-        if "Evaluation figures" in item:
-            return True
-        for sub in item.values():
-            if isinstance(sub, list):
-                for child in sub:
-                    if isinstance(child, dict):
-                        for v in child.values():
-                            if isinstance(v, str) and "pages/experiments/" in v:
-                                return True
+    def _points_into_experiments(node) -> bool:
+        if isinstance(node, str):
+            return "pages/experiments/" in node
+        if isinstance(node, dict):
+            return any(_points_into_experiments(v) for v in node.values())
+        if isinstance(node, list):
+            return any(_points_into_experiments(v) for v in node)
         return False
+
+    def _is_experiment_entry(item: dict) -> bool:
+        """True for old-style 'Evaluation figures' sections, per-notebook entries and the recipes group,
+        i.e. anything whose paths belong to pages/experiments/ (from any previous run)."""
+        return "Evaluation figures" in item or _points_into_experiments(item)
 
     # Remove all stale experiment entries (old structure or previous runs).
     nav = [item for item in nav if not (isinstance(item, dict) and _is_experiment_entry(item))]
 
     # Append fresh entries in a stable, alphabetical order.
+    recipes = recipes or frozenset()
+
+    def _recipe_entry(nb: str) -> dict:
+        label = f"{nb} (last successful run)" if last_good_recipes and nb in last_good_recipes else nb
+        return {label: [{"Summary": f"{exp_dir}/{nb}.md"}, {"Recipe": f"{exp_dir}/recipes/{nb}.md"}]}
+
+    recipe_groups = group_recipes_by_category([nb for nb in ok_nbs if nb in recipes], recipe_categories)
+    if recipe_categories:
+        recipe_entries = [{sub: [_recipe_entry(nb) for nb in rs]} for sub, rs in recipe_groups.items()]
+    else:
+        recipe_entries = [_recipe_entry(nb) for rs in recipe_groups.values() for nb in rs]
     for nb in sorted(ok_nbs, key=str.lower):
+        if nb in recipes:
+            continue
         nav.append({nb: [
             {"Summary":  f"{exp_dir}/{nb}.md"},
             {"Notebook": f"{exp_dir}/notebooks/{nb}.ipynb"},
         ]})
 
+    if recipe_entries:  # one group after the notebooks, like the landing-page section
+        nav.append({RECIPES_CATEGORY: recipe_entries})
     data["nav"] = nav
 
     if dry_run:
@@ -1205,7 +1480,6 @@ def update_top_index(
     creating duplicates.
     """
     top_index = DOCS_PAGES / "index.md"
-    top_index.parent.mkdir(parents=True, exist_ok=True)
 
     # Always refresh the canonical preamble; preserve the experiment blocks
     # that follow the <!-- experiments --> anchor, plus any hand-written
@@ -1300,6 +1574,7 @@ def update_top_index(
     if dry_run:
         print(f"[top-index] DRY RUN: would update {top_index} for {ename}")
     else:
+        top_index.parent.mkdir(parents=True, exist_ok=True)
         top_index.write_text(content)
         print(f"[top-index] Updated {top_index} for experiment {ename}")
 
@@ -1329,6 +1604,7 @@ def main() -> None:
                    help="With --check-figshare-integrity: actually delete safe-to-remove "
                         "duplicates (broken stubs, and older copies of an exact duplicate "
                         "matching the local file). Without this, reported but not deleted. "
+                        "Ignored with --dry-run. "
                         "Ambiguous duplicates are never auto-deleted regardless of this flag.")
     args = p.parse_args()
     load_model_identity_from_mkfigs_sh()
@@ -1347,15 +1623,22 @@ def main() -> None:
     notebooks = [notebook_stem(e) for e in entries]
     local_entries = {e for e in entries if e == notebook_stem(e)}
 
+    ofol = HERE / f"mkfigs_output_{ename}"
+    experiment_docs_dir = DOCS_PAGES / "experiments" / ename
+    recipe_stems = set(recipe_stems_in(ofol))
+    recipe_stems.update(page.stem for page in (experiment_docs_dir / "recipes").glob("*.md"))
+    recipes_mod.check_notebook_collisions(ofol, notebooks, recipe_stems, experiment_docs_dir)
+
     if args.check_figshare_upload:
         check_figshare_upload_mode(ename)
         return
 
     if args.check_figshare_integrity:
-        check_figshare_integrity_mode(ename, fix_duplicates=args.fix_duplicates)
+        check_figshare_integrity_mode(
+            ename, fix_duplicates=args.fix_duplicates, dry_run=args.dry_run
+        )
         return
 
-    ofol  = HERE / f"mkfigs_output_{ename}"
     mdfol = ofol / "mkmd"
     run_time = datetime.now(timezone.utc)
 
@@ -1386,7 +1669,6 @@ def main() -> None:
     # Load previously committed URLs before notebook classification so we can
     # detect restored notebooks (in existing_urls but no new PNGs this run).
     # -----------------------------------------------------------------------
-    experiment_docs_dir = DOCS_PAGES / "experiments" / ename
     urls_json_path = experiment_docs_dir / "notebooks_urls.json"
     urls_json_rel  = f"documentation/docs/pages/experiments/{ename}/notebooks_urls.json"
     existing_urls: dict[str, str] = {}
@@ -1414,20 +1696,27 @@ def main() -> None:
     # prefix of another's (e.g. "MLD" matching "MLD_max"'s PNGs too),
     # which can make a notebook look OK/FAILED based on the wrong PNGs.
     # Resolve ownership once, up front, against the full notebook list.
-    pngs_by_notebook = assign_pngs_to_notebooks(mdfol, notebooks) if mdfol.exists() else {}
+    # ESMValTool recipes brought in by mkfigs.ingest: every run marker in the output folder. They own PNGs by the
+    # same <stem>_NN.png rule, so they join the same pool.
+    recipes = recipe_stems_in(ofol)
+    pngs_by_notebook = assign_pngs_to_notebooks(mdfol, notebooks + recipes) if mdfol.exists() else {}
+    recipe_set: set[str] = set(recipes)
+    recipe_pages_dir = experiment_docs_dir / "recipes"
+    recipe_status_path = experiment_docs_dir / recipes_mod.STATUS_FILE
+    recipe_statuses = recipes_mod.read_site_statuses(recipe_status_path)
 
     for nb in notebooks:
         rendered = ofol / f"{nb}_rendered.ipynb"
         pngs     = pngs_by_notebook.get(nb, [])
         nb_md    = mdfol / f"{nb}.md"
-        if not rendered.exists():
-            not_run_nbs.append(nb)
-            status = "NOT RUN"
-        elif nb in existing_urls and not pngs:
-            # Restored by mkfigs-restore (rendered notebook + md present but
-            # no new PNGs): preserve existing Figshare URL, do not re-upload.
+        # Recipe-only renders may start with the published docs and no restored notebook.
+        saved_page = (recipes or recipe_statuses) and (experiment_docs_dir / f"{nb}.md").is_file()
+        if existing_urls.get(nb) and not pngs and (rendered.exists() or saved_page):
             prev_committed_nbs.append(nb)
             status = "PREV COMMITTED"
+        elif not rendered.exists():
+            not_run_nbs.append(nb)
+            status = "NOT RUN"
         elif not pngs and not nb_md.exists():
             failed_nbs.append(nb)
             status = "FAILED  (no PNGs or markdown)"
@@ -1437,16 +1726,55 @@ def main() -> None:
             status = f"OK      ({n_png} PNG{'s' if n_png != 1 else ''})"
         print(f"  {status:<34}  {nb}")
 
+    # ESMValTool recipes: the run marker stands in for <nb>_rendered.ipynb. Only a passed run with PNGs is published.
+    for rec in recipes:
+        info = read_marker(ofol, rec)
+        status = recipes_mod.marker_status(info)
+        pngs = pngs_by_notebook.get(rec, [])
+        if status == recipes_mod.PASSED and pngs:
+            if not (mdfol / f"{rec}.md").is_file():
+                sys.exit(f"ERROR: missing {rec}.md. Re-ingest the recipe before publishing.")
+            ok_nbs.append(rec)
+            recipe_statuses.pop(rec, None)
+            label = f"OK      ({len(pngs)} PNG{'s' if len(pngs) != 1 else ''}, recipe)"
+        elif status == recipes_mod.UNKNOWN:
+            not_run_nbs.append(rec)
+            recipe_statuses[rec] = recipes_mod.UNKNOWN
+            label = "NOT RUN (recipe: no outputs)"
+        else:
+            failed_nbs.append(rec)
+            recipe_statuses[rec] = recipes_mod.FAILED
+            label = "FAILED  (recipe failed or no PNGs)"
+        print(f"  {label:<34}  {rec}")
+
+    # Carry unsuccessful statuses across clean output workspaces. A configured
+    # notebook can reuse a name for which no recipe artifacts were ever published.
+    for rec in notebooks:
+        recipe_statuses.pop(rec, None)
+    for rec, status in recipe_statuses.items():
+        if rec not in recipe_set:
+            recipe_set.add(rec)
+            (failed_nbs if status == recipes_mod.FAILED else not_run_nbs).append(rec)
+
     # Any previously committed notebooks absent from this run's notebook list.
     _seen = {*ok_nbs, *failed_nbs, *not_run_nbs, *prev_committed_nbs}
     for nb in existing_urls:
         if nb not in _seen:
             prev_committed_nbs.append(nb)
+    # Keep the last successful pages linked separately from the latest status.
+    last_good_recipes = set()
+    for stem, figures, _ in _recipe_page_pairs(experiment_docs_dir):
+        if stem in recipe_statuses and figures.is_file():
+            last_good_recipes.add(stem)
+        elif stem not in _seen:
+            prev_committed_nbs.append(stem)
+            recipe_set.add(stem)
 
     print()
     notebook_issues = _load_notebook_issues(HERE)
     notebook_categories = _load_notebook_categories(HERE)
     categories_source = _load_categories_source(HERE)
+    recipe_categories = _load_recipe_categories(HERE)
     # Notebooks from a submodule: where they came from (repo, commit, path), and
     # where their as-run copy goes. A notebook now listed as this repo's own is not.
     sources = {nb: s for nb, s in load_sources(mdfol, urls_json_path).items() if nb not in local_entries}
@@ -1464,6 +1792,11 @@ def main() -> None:
     source_cells = build_source_cells(
         ename, _all_listed, shown_sources, linked={*ok_nbs, *prev_committed_nbs} - set(failed_nbs),
     )
+    if source_cells:  # name where each ingested recipe ran (e.g. its ESMValTool Studio block)
+        for rec in recipe_set:
+            block = ((read_marker(ofol, rec) or {}).get("source") or {}).get("block_title")
+            if block:
+                source_cells[rec] = f"ESMValTool Studio: *{block}*"
     plain_summary, md_summary = build_run_summary(
         ename, esmdir, ok_nbs, failed_nbs, not_run_nbs, prev_committed_nbs, run_time,
         notebook_issues=notebook_issues,
@@ -1474,10 +1807,13 @@ def main() -> None:
         source_cells=source_cells,
         sources_note=sources_note(sources) if source_cells else "",
         source_header=source_header(shown_sources) if source_cells else "Source",
+        recipes=recipe_set,
+        recipe_categories=recipe_categories,
+        last_good_recipes=last_good_recipes,
     )
     print(plain_summary)
 
-    if not ok_nbs and not prev_committed_nbs:
+    if not ok_nbs and not prev_committed_nbs and not recipe_statuses:
         print("No successful or previously committed notebooks — nothing to push.")
         return
 
@@ -1489,6 +1825,7 @@ def main() -> None:
     # notebook_urls maps nb_name -> figshare download URL for the .ipynb file.
     # Written to notebooks_urls.json; consumed by .readthedocs.yaml pre_build.
     notebook_urls: dict[str, str] = {}
+    recipe_zip_urls: dict[str, str] = {}  # recipe stem -> Figshare URL of its provenance zip (linked from its page)
 
     if args.dry_run:
         print(f"[figshare] DRY RUN: would upload PNGs + rendered notebooks from {mdfol} / {ofol}")
@@ -1498,9 +1835,13 @@ def main() -> None:
         token = resolve_figshare_token()
         if token:
             for nb in ok_nbs:
-                nb_url = upload_figshare_for_notebook(mdfol, ofol, ename, nb, token)
+                nb_url = upload_figshare_for_notebook(mdfol, ofol, ename, nb, token, is_recipe=nb in recipe_set)
                 if nb_url:
                     notebook_urls[nb] = nb_url
+                if nb in recipe_set:
+                    zip_url = upload_figshare_recipe_zip(mdfol, ename, nb, token)
+                    if zip_url:
+                        recipe_zip_urls[nb] = zip_url
         else:
             print("[figshare] No token found — skipping upload.")
             print("           Set FIGSHARE_TOKEN or store token in ~/.figshare_token")
@@ -1538,7 +1879,7 @@ def main() -> None:
         all_notebook_urls["_sources"] = sources
     # Nav includes all notebooks with valid URLs, except those that failed this run.
     failed_set = set(failed_nbs)
-    all_nav_nbs = ok_nbs + [nb for nb in prev_committed_nbs if nb not in failed_set]
+    all_nav_nbs = ok_nbs + [nb for nb in prev_committed_nbs if nb not in failed_set] + sorted(last_good_recipes)
 
     # -----------------------------------------------------------------------
     # Copy files into docs tree
@@ -1552,6 +1893,8 @@ def main() -> None:
     # Rendered notebooks back into notebooks/ (outputs stripped here, after Figshare upload).
     # A submodule's notebook goes to <repo name>/<nb>.ipynb instead (as_run_path).
     for nb in ok_nbs:
+        if nb in recipe_set:
+            continue  # recipes have no notebook to copy back (their page is written below)
         src = ofol / f"{nb}_rendered.ipynb"
         dst = as_run_path(nb, sources)
         print(f"  {src.name}  ->  {dst.relative_to(REPO)}  (outputs stripped for git)")
@@ -1579,6 +1922,15 @@ def main() -> None:
         else:
             print(f"  WARNING: {src_md} not found — skipping")
 
+    # ESMValTool recipe pages: where the figures came from, and the recipe that produced them.
+    for nb in ok_nbs:
+        if nb not in recipe_set:
+            continue
+        dst_page = recipe_pages_dir / f"{nb}.md"
+        print(f"  {nb}{recipes_mod.FILLED_SUFFIX}  ->  {dst_page.relative_to(REPO)}")
+        if not args.dry_run:
+            write_recipe_page(ofol, nb, dst_page, ename, provenance_url=recipe_zip_urls.get(nb))
+
     # Write notebooks_urls.json so .readthedocs.yaml can download notebooks
     # at build time (notebooks are too large to commit to git).
     if args.dry_run:
@@ -1594,6 +1946,14 @@ def main() -> None:
         print(f"  notebooks_urls.json  ->  {urls_json_rel}")
         for nb, url in all_notebook_urls.items():
             print(f"    {nb}: {url}")
+
+    # The notebook URL manifest is consumed by Read the Docs as downloads.
+    # Keep recipe statuses separate, and clear stale statuses after recovery.
+    if recipe_statuses or recipe_status_path.is_file():
+        if args.dry_run:
+            print(f"  [recipe statuses] DRY RUN: would write {recipe_status_path}")
+        else:
+            recipe_status_path.write_text(json.dumps(recipe_statuses, indent=2, sort_keys=True) + "\n")
 
     # -----------------------------------------------------------------------
     # Update top-level pages/index.md (authors, run summary, section links)
@@ -1615,7 +1975,8 @@ def main() -> None:
     # -----------------------------------------------------------------------
     # Update mkdocs.yml nav (+ ensure mkdocs-jupyter plugin present)
     # -----------------------------------------------------------------------
-    update_mkdocs_nav(ename=ename, ok_nbs=all_nav_nbs, dry_run=args.dry_run)
+    update_mkdocs_nav(ename=ename, ok_nbs=all_nav_nbs, dry_run=args.dry_run, recipes=recipe_set,
+                      recipe_categories=recipe_categories, last_good_recipes=last_good_recipes)
 
     # -----------------------------------------------------------------------
     # Next step: publish on Figshare, then get git commands
@@ -1629,6 +1990,11 @@ def main() -> None:
     elif args.skip_figshare:
         print("Documentation updated locally. Figshare upload skipped.")
         print("No Figshare article was published.")
+    elif recipe_statuses and not ok_nbs:
+        print("Recipe statuses updated. No new figures or provenance to upload.")
+        if all_nav_nbs:
+            print(f"To verify existing public links and get the documentation commit commands:\n"
+                  f"  mkfigs-pushit --check-figshare-upload{_ename_flag}")
     else:
         print("Files uploaded to Figshare and copied into the docs tree.")
         print()
