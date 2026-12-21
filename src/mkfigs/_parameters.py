@@ -9,7 +9,8 @@ mkfigs.sh can set, for example,
 
 and mkfigs.run passes these to papermill for every notebook, on top of the four
 parameters it always passes (esm_file, papermill, cwd, nbname). Each value is read
-as YAML, so 2 is an int, [1908,1909] a list and abc a string. Papermill only
+as YAML, so 2 is an int, [1908,1909] a list and abc a string; a date such as
+1908-01-01 stays a string, as papermill itself would read it. Papermill only
 replaces variables a notebook sets in its cell tagged "parameters"; a notebook that
 doesn't set one ignores it (papermill warns).
 
@@ -27,6 +28,20 @@ import yaml
 
 #: Parameters mkfigs.run always passes itself; MKFIGS_PARAMETERS may not set them.
 RESERVED = ("esm_file", "papermill", "cwd", "nbname")
+
+
+class _NoDatesSafeLoader(yaml.SafeLoader):
+    """SafeLoader that leaves dates and timestamps (start_date=1908-01-01) as strings.
+
+    Plain SafeLoader turns them into datetime.date/datetime objects, which json.dumps
+    (format_parameters) can't serialise. Papermill reads its -y parameters the same way.
+    """
+
+
+_NoDatesSafeLoader.yaml_implicit_resolvers = {
+    first: [r for r in resolvers if r[0] != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
 
 
 def parse_parameters(text: str) -> dict:
@@ -47,7 +62,7 @@ def parse_parameters(text: str) -> dict:
         if not value:
             raise ValueError(f"MKFIGS_PARAMETERS: {name} has no value")
         try:
-            params[name] = yaml.safe_load(value)
+            params[name] = yaml.load(value, Loader=_NoDatesSafeLoader)
         except yaml.YAMLError as exc:
             raise ValueError(f"MKFIGS_PARAMETERS: can't read the value of {name} ({value!r}): {exc}") from None
     return params

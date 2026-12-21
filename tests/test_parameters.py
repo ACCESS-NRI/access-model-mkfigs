@@ -41,6 +41,29 @@ def test_parse_rejects_bad_entries(text, message):
         parse_parameters(text)
 
 
+@pytest.mark.parametrize("value", [
+    "1908-01-01", "1908-1-1", "2001-12-14t21:59:43.10-05:00", "2001-12-14 21:59:43.10",
+])
+def test_parse_keeps_dates_as_strings(value):
+    params = parse_parameters(f"start_date='{value}'" if " " in value else f"start_date={value}")
+    assert params == {"start_date": value}
+    assert parse_parameters(format_parameters(params)) == params
+    # and papermill gets the same string back from the -y YAML mkfigs.run sends it
+    assert yaml.safe_load(yaml.safe_dump(params)) == params
+
+
+@pytest.mark.parametrize("value", [
+    "2", "-3", "0x1f", "1_000", "2.5", "1e3", ".inf", "true", "False", "yes", "off", "null", "~",
+    "abc", "'a b'", '"x"', "[1908,1909]", "[a,1,2.0,true]", "{a:1,b:[2,3]}", "1908", "19080101",
+    "1908-01", "01-01-1908", "1908/01/01", "'1908-01-01'",
+])
+def test_parse_matches_safe_load_for_everything_but_dates(value):
+    """Apart from dates, values read exactly as they did with yaml.safe_load."""
+    expected = yaml.safe_load(value)
+    got = parse_parameters(f"x={value}")["x"]
+    assert got == expected and type(got) is type(expected)
+
+
 def test_format_round_trips_through_parse():
     params = {"NYEARS": 2, "averaging_period": [1908, 1909]}
     assert format_parameters(params) == "NYEARS=2 averaging_period=[1908,1909]"
