@@ -419,9 +419,9 @@ def build_run_summary(
         tables_md = f"{sources_note}\n\n{tables_md}"
     if shown_params:
         tables_md = (
-            "Notebooks with an entry under **Parameters** were run with these values in place of "
-            "the defaults in their `parameters` cell (`MKFIGS_PARAMETERS` in `mkfigs.sh`); "
-            "the others ran with their defaults.\n\n" + tables_md
+            "The **Parameters** column shows the additional parameters passed to each notebook "
+            "via `MKFIGS_PARAMETERS` in `mkfigs.sh`. Individual notebooks may ignore or override "
+            "these values depending on their implementation and experiment type.\n\n" + tables_md
         )
 
     # Build per-notebook (date, version) lookup then group into table rows.
