@@ -12,7 +12,7 @@
 #            branch for preview; everything else, mkfigs.sh and the pinned access-model-mkfigs
 #            included, stays as published), and restore the earlier results (mkfigs.restore).
 #            MODE=preview of an unpublished experiment: check out SHA.
-#            Then point mkfigs.sh at the experiment (mkfigs.set_experiment), and write run.env
+#            Then point mkfigs.sh at the experiment (mkfigs.set_experiment), and write run.json
 #            (BASE, ESMDIR, MKFIGS_COMMIT) and changes.patch (the edits on top of BASE) for the
 #            workflow's preview build
 #   submit   qsub the notebooks: one job each with mkfigs.submit if the repo supports it,
@@ -80,7 +80,8 @@ remote_snapshot() {
 case $CMD in
 prepare)
     mkdir -p "$(dirname "$CHECKOUT")"
-    [ -d "$CHECKOUT/.git" ] || git clone -q "https://github.com/$REPO.git" "$CHECKOUT"
+    [[ ! -e $CHECKOUT ]] || { echo "Run already prepared" >&2; exit 1; }
+    git clone -q "https://github.com/$REPO.git" "$CHECKOUT"
     cd "$CHECKOUT"
     git fetch -q --force --tags origin "$SHA"
     remote_snapshot
@@ -139,6 +140,7 @@ prepare)
 
     [ -r "$ESMDIR" ] || { echo "cannot read the datastore $ESMDIR (as ${USER:-the Gadi user})" >&2; exit 1; }
 
+    [[ ! -e "$CHECKOUT/$NB_DIR/mkfigs_output_$ENAME" ]] || { echo "Unexpected existing output" >&2; exit 1; }
     load_python
     python3 -c 'import mkfigs.set_experiment, mkfigs.gallery, mkfigs.pushit' 2>/dev/null || {
         echo "This access-model-mkfigs is too old for the CI workflow (no mkfigs.set_experiment" >&2
@@ -157,9 +159,9 @@ prepare)
     cd "$CHECKOUT"
     git --no-pager diff --stat "$BASE" -- . ":(exclude)$MKFIGS_DIR"
     git diff --binary "$BASE" -- . ":(exclude)$MKFIGS_DIR" > "$STATE/changes.patch"
-    printf 'MODE=%q\nPUBLISHED=%q\nBASE=%q\nESMDIR=%q\nMKFIGS_COMMIT=%q\nRUN_PARAMETERS=%q\n' "$MODE" "$published" \
-        "$BASE" "$ESMDIR" "$(git -C "$MKFIGS_DIR" rev-parse HEAD)" "$run_parameters" > "$STATE/run.env"
-    : > "$STATE/plan.json"   # a git plan from an earlier run of this experiment no longer applies
+    python3 -c 'import json, sys
+print(json.dumps(dict(zip(("base", "esmdir", "mkfigs_commit", "parameters", "published", "source", "url"), sys.argv[1:]))))' \
+        "$BASE" "$ESMDIR" "$(git -C "$MKFIGS_DIR" rev-parse HEAD)" "$run_parameters" "$published" "$SHA" "$RUN_URL" > "$STATE/run.json"
     ;;
 
 submit)
@@ -193,7 +195,7 @@ status)
 publish)
     read_token
     # shellcheck source=/dev/null
-    source "$STATE/run.env"   # BASE: what the commit goes on top of
+    BASE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$STATE/run.json")
     cd "$CHECKOUT"
     [[ $MODE == new || $MODE == update ]] || { echo "Cannot publish this mode" >&2; exit 1; }
     remote_snapshot

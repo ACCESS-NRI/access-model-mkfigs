@@ -87,3 +87,41 @@ def test_notebook_gate(tmp_path, status, preview, success):
     proc = subprocess.run([sys.executable, GADI.with_name("check_results.py"),
                            "requested", ".", "preview"], cwd=tmp_path)
     assert (proc.returncode == 0) == success
+
+
+def test_run_isolation_and_recovery(tmp_path):
+    script = """
+cd "$RUNNER_TEMP"
+ssh() {
+    shift
+    case $1 in
+        mkdir|test) "$@" ;;
+        *) return 1 ;;
+    esac
+}
+rsync() {
+    if [[ $1 == fake:* ]]; then cp "${1#fake:}" "$2"
+    elif [[ $1 == ci.env ]]; then cp ci.env "${2#fake:}"
+    else cp request.json "${3#fake:}"; fi
+}
+""" + step("run", "Send settings and script to Gadi")
+    env = dict(RUNNER_TEMP=str(tmp_path), WORK=str(tmp_path), GITHUB_REPOSITORY="owner/paper",
+               GITHUB_RUN_ID="10", GITHUB_RUN_ATTEMPT="1", RESUME_RUN="", GITHUB_REF_NAME="main",
+               GITHUB_ENV=str(tmp_path / "env"), GITHUB_OUTPUT=str(tmp_path / "outputs"),
+               MODE="new", ENAME="A.ci", GADI="fake", PICK_UP="false", GITHUB_SHA="a" * 40,
+               ESM_FILE="/scratch/aa/a.json", NOTEBOOKS="SST", NB_DIR="notebooks", GADI_PROJECT="aa",
+               RUN_URL="original", GITHUB_ACTOR="user", GITHUB_ACTOR_ID="1", MKFIGS_SHA="",
+               PARAMETERS="NYEARS=5", MKFIGS_VERSION="pinned", WORKFLOW_SHA="b" * 40)
+    result = shell(script, **env)
+    assert result.returncode == 0, result.stderr
+    assert shell(script, **env).returncode != 0
+    state = tmp_path / "owner/paper/new/A.ci/10-1/checkout.ci"
+    env.update(GITHUB_RUN_ATTEMPT="2")
+    assert shell(script, **env).returncode == 0
+    assert (state.parents[1] / "10-2/checkout.ci").is_dir()
+    env.update(PICK_UP="true", RESUME_RUN="10-1")
+    assert shell(script, **env).returncode != 0
+    (state / "jobid").write_text("42")
+    assert shell(script, **env).returncode == 0
+    env.update(PARAMETERS="NYEARS=20")
+    assert shell(script, **env).returncode != 0

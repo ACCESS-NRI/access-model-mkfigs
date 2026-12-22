@@ -230,7 +230,8 @@ repository are accepted; the modes refuse the wrong kind of experiment, and an u
          esm_file: {description: "Datastore .json on Gadi (update: blank = as published)", required: false, default: ""}
          notebooks: {description: "Notebooks to run (needed for update and preview)", required: false, default: ""}
          parameters: {description: "Extra papermill parameters (e.g. NYEARS=5)", type: string, default: ""}
-         pick_up_jobs: {description: "Pick up the last run's jobs", type: boolean, default: false}
+         pick_up_jobs: {description: "Resume the specified run", type: boolean, default: false}
+         resume_run: {description: "Original run ID-attempt, e.g. 123456-1", type: string, default: ""}
          mkfigs_version: {description: "access-model-mkfigs to run", type: choice, options: [pinned, latest release, master], default: pinned}
    concurrency:   # one new/update run per experiment at a time (previews are queued per experiment inside)
      group: mkfigs-${{ inputs.mode == 'preview a branch' && github.run_id || inputs.ename }}
@@ -245,6 +246,7 @@ repository are accepted; the modes refuse the wrong kind of experiment, and an u
          esm_file: ${{ inputs.esm_file }}
          notebooks: ${{ inputs.notebooks }}
          parameters: ${{ inputs.parameters }}
+         resume_run: ${{ inputs.resume_run }}
          pick_up_jobs: ${{ inputs.pick_up_jobs }}
          mkfigs_version: ${{ inputs.mkfigs_version }}
          notebooks-dir: notebooks        # notebooks/polished-python for access-cm3-paper-1
@@ -267,8 +269,11 @@ repository are accepted; the modes refuse the wrong kind of experiment, and an u
    `FIGSHARE_TOKEN`. If the repo has rules protecting branches or tags, they must let GitHub
    Actions push `eval-*` branches and their tags.
 
-On Gadi, the workflow keeps one checkout per experiment, `$GADI_WORK_DIR/<repo>/<ENAME>/` (previews:
-`.../preview/<ENAME>/`), plus `<ENAME>.ci/` next to it for its settings, job id, git plan and git bundle.
+Each run uses `$GADI_WORK_DIR/<owner>/<repo>/<mode>/<ENAME>/<run_id>-<attempt>/` on Gadi.
+The checkout and its sibling `checkout.ci` belong to that attempt. After a timeout, select
+`pick_up_jobs`, enter the logged key as `resume_run`, and repeat the original branch, settings
+and workflow revision. Recovery reuses the original commit and jobs. Retain the directory until
+publication or recovery finishes. Old runs can then be archived or removed by the maintainer.
 
 ## Command reference
 
