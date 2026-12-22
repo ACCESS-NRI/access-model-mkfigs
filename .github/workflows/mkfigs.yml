@@ -202,6 +202,7 @@ jobs:
       cancel-in-progress: false
     outputs:
       base: ${{ steps.runinfo.outputs.base }}
+      snapshot: ${{ steps.snapshot.outputs.digest }}
       run_key: ${{ steps.location.outputs.key }}
     env:
       MODE: ${{ needs.plan.outputs.mode }}
@@ -264,7 +265,7 @@ jobs:
           else
             ssh "$GADI" mkdir -p "$(printf %q "$root")"
             ssh "$GADI" mkdir "$(printf %q "$root/$key")" "$(printf %q "$STATE")"
-            rsync mkfigs-ci/ci/gadi/mkfigs_ci.sh mkfigs-ci/ci/gadi/selection.py request.json "$GADI:$STATE/"
+            rsync mkfigs-ci/ci/gadi/mkfigs_ci.sh mkfigs-ci/ci/gadi/{selection,snapshot}.py request.json "$GADI:$STATE/"
             {
               printf 'MODE=%q\n' "$MODE";             printf 'WORK=%q\n' "$WORK"
               printf 'REPO=%q\n' "$GITHUB_REPOSITORY"; printf 'REF=%q\n' "$GITHUB_REF_NAME"
@@ -311,6 +312,8 @@ jobs:
         id: runinfo
         run: |
           set -euo pipefail
+          rsync "$GADI:$STATE/"{request.json,ci.env,refs,jobid} "$RUNNER_TEMP/"
+          cmp request.json "$RUNNER_TEMP/request.json"
           rsync "$GADI:$STATE/run.json" "$RUNNER_TEMP/run.json"
           rsync "$GADI:$STATE/changes.patch" "$RUNNER_TEMP/changes.patch"
           rsync "$GADI:$STATE/requested.txt" "$RUNNER_TEMP/requested.txt"
@@ -347,8 +350,15 @@ jobs:
         run: |
           set -euo pipefail
           rsync -a "$GADI:$CHECKOUT/$NB_DIR/mkfigs_output_$ENAME" "paper/$NB_DIR/"
-          ssh-agent -k >/dev/null
+          ssh-agent -k >/dev/null  # No SSH access during the build
           du -sh "paper/$NB_DIR/mkfigs_output_$ENAME"
+
+      - name: Identify the exact preview inputs
+        id: snapshot
+        run: |
+          set -euo pipefail
+          digest=$(python3 mkfigs-ci/ci/gadi/snapshot.py "$RUNNER_TEMP" "paper/$NB_DIR/mkfigs_output_$ENAME")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v6
         with:
@@ -392,6 +402,7 @@ jobs:
 
       - name: Summary
         env:
+          SNAPSHOT: ${{ steps.snapshot.outputs.digest }}
           PAGE_URL: ${{ steps.page.outputs.artifact-url }}
           SITE_URL: ${{ steps.site.outputs.artifact-url }}
           ESMDIR: ${{ steps.runinfo.outputs.esmdir }}
@@ -411,6 +422,7 @@ jobs:
               *)          why="$MKFIGS_VERSION, chosen instead of the pinned version" ;;
             esac
             echo "access-model-mkfigs **$v**: $why  "
+            echo "Preview input SHA-256: $SNAPSHOT  "
             echo "Source: [\`$SOURCE_SHA\`]($SOURCE_URL)  "
             echo "Datastore: \`$ESMDIR\`  "
             echo "Papermill parameters: ${RUN_PARAMETERS:-(none)}"
@@ -455,6 +467,7 @@ jobs:
     permissions:
       contents: write   # push eval-<ENAME> and its tag
     env:
+      SNAPSHOT: ${{ needs.run.outputs.snapshot }}
       RUN_KEY: ${{ needs.run.outputs.run_key }}
       MODE: ${{ needs.plan.outputs.mode }}
       ENAME: ${{ needs.plan.outputs.ename }}
@@ -499,8 +512,12 @@ jobs:
         run: |
           set -euo pipefail
           STATE="$WORK/$GITHUB_REPOSITORY/$MODE/$ENAME/$RUN_KEY/checkout.ci"
+          [[ $SNAPSHOT =~ ^[0-9a-f]{64}$ && $RUN_KEY =~ ^[0-9]+-[0-9]+$ ]] || exit 1
           echo "STATE=$STATE" >> "$GITHUB_ENV"
-          ssh "$GADI" bash "$(printf %q "$STATE/mkfigs_ci.sh")" "$(printf %q "$STATE")" publish <<< "$FIGSHARE_TOKEN" \
+          # Verify the two remote entry points against this workflow revision.
+          (cd mkfigs-ci/ci/gadi && sha256sum mkfigs_ci.sh snapshot.py) |
+            ssh "$GADI" "cd $(printf %q "$STATE") && sha256sum -c -"
+          ssh "$GADI" bash "$(printf %q "$STATE/mkfigs_ci.sh")" "$(printf %q "$STATE")" publish "$SNAPSHOT" <<< "$FIGSHARE_TOKEN" \
             | tee publish.log
 
       - name: Push the eval branch and tag

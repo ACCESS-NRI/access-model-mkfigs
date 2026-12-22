@@ -29,6 +29,15 @@
 # to other users of the login node) or a file. Nothing else here talks to Figshare.
 set -euo pipefail
 STATE=$1 CMD=$2   # (MODE, from ci.env, is the run's mode: new, update or preview)
+if [[ $CMD == publish ]]; then
+    approved=${3:?Missing approved preview digest}
+    # Locate the output from the validated caller settings before loading ci.env.
+    relative=$(python3 -c 'import json, sys
+r = json.load(open(sys.argv[1]))
+print(r["directory"] + "/mkfigs_output_" + r["experiment"])' "$STATE/request.json")
+    snapshot() { python3 "$STATE/snapshot.py" "$STATE" "$1/$relative"; }
+    [[ $(snapshot "${STATE%.ci}") == "$approved" ]] || { echo "Preview inputs changed" >&2; exit 1; }
+fi
 # shellcheck source=/dev/null
 source "$STATE/ci.env"   # MODE WORK REPO REF SHA ENAME ESMDIR NOTEBOOKS NB_DIR PROJECT RUN_URL ACTOR ACTOR_ID MKFIGS_SHA PARAMETERS
 PARAMETERS=${PARAMETERS:-}   # blank: keep mkfigs.sh's (a new experiment's mkfigs.sh normally has none)
@@ -221,7 +230,6 @@ status)
 
 publish)
     read_token
-    # shellcheck source=/dev/null
     BASE=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["base"])' "$STATE/run.json")
     cd "$CHECKOUT"
     [[ $MODE == new || $MODE == update ]] || { echo "Cannot publish this mode" >&2; exit 1; }
@@ -230,6 +238,27 @@ publish)
         echo "Published branch or render tag changed. Prepare a new preview." >&2
         exit 1
     fi
+    # Rebuild from the same base and patch as the runner. Keep the reviewed
+    # checkout unchanged when pushit rewrites documentation and notebooks.
+    original=$CHECKOUT
+    CHECKOUT="$STATE/publication"
+    if [[ ! -f $STATE/prepared ]]; then
+        git clone -q --no-checkout "https://github.com/$REPO.git" "$CHECKOUT"
+        cd "$CHECKOUT"
+        git fetch -q origin "$BASE"
+        git checkout -q --detach "$BASE"
+        git submodule -q update --init --recursive
+        revision=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["mkfigs_commit"])' "$STATE/run.json")
+        if [[ $(git -C "$MKFIGS_DIR" rev-parse HEAD) != "$revision" ]]; then
+            git -C "$MKFIGS_DIR" fetch -q origin "$revision"
+            git -C "$MKFIGS_DIR" checkout -q --detach "$revision"
+        fi
+        if [[ -s $STATE/changes.patch ]]; then git apply --index --binary "$STATE/changes.patch"; fi
+        cp -a "$original/$relative" "$CHECKOUT/$relative"
+        [[ $(snapshot "$CHECKOUT") == "$approved" ]] || { echo "Publication copy changed" >&2; exit 1; }
+        echo "$approved" > "$STATE/prepared"
+    fi
+    [[ $(cat "$STATE/prepared") == "$approved" ]] || exit 1
     cd "$CHECKOUT/$NB_DIR"
     load_python
     plan="$STATE/plan.json"

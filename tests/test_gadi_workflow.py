@@ -102,7 +102,7 @@ ssh() {
 rsync() {
     if [[ $1 == fake:* ]]; then cp "${1#fake:}" "$2"
     elif [[ $1 == ci.env ]]; then cp ci.env "${2#fake:}"
-    else cp request.json "${4#fake:}"; fi
+    else cp request.json "${5#fake:}"; fi
 }
 """ + step("run", "Send settings and script to Gadi")
     env = dict(RUNNER_TEMP=str(tmp_path), WORK=str(tmp_path), GITHUB_REPOSITORY="owner/paper",
@@ -161,3 +161,26 @@ def test_load_python(tmp_path, line, success):
     result = shell(script, CHECKOUT=str(tmp_path), NB_DIR=".", MKFIGS_DIR="mkfigs")
     assert (result.returncode == 0) == success
     assert result.stdout.startswith("purge\nuse /test/modules\n")
+
+
+def test_snapshot_binds_preview_inputs(tmp_path):
+    import runpy
+    import shutil
+    module = runpy.run_path(str(GADI.with_name("snapshot.py")))
+    digest = module["digest"]
+    for name in module["METADATA"]:
+        (tmp_path / name).write_text(name)
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "SST.png").write_bytes(b"first")
+    approved = digest(tmp_path, output)
+    copy = tmp_path / "copy"
+    shutil.copytree(output, copy)
+    assert digest(tmp_path, copy) == approved
+    (output / "SST.png").write_bytes(b"other")
+    assert digest(tmp_path, output) != approved
+    (tmp_path / "changes.patch").write_text("different source")
+    assert digest(tmp_path, copy) != approved
+    (copy / "link").symlink_to(output)
+    with pytest.raises(ValueError, match="Unexpected link"):
+        digest(tmp_path, copy)
