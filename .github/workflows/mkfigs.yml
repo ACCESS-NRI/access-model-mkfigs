@@ -468,6 +468,7 @@ jobs:
       contents: write   # push eval-<ENAME> and its tag
     env:
       SNAPSHOT: ${{ needs.run.outputs.snapshot }}
+      BASE: ${{ needs.run.outputs.base }}
       RUN_KEY: ${{ needs.run.outputs.run_key }}
       MODE: ${{ needs.plan.outputs.mode }}
       ENAME: ${{ needs.plan.outputs.ename }}
@@ -525,9 +526,12 @@ jobs:
           set -euo pipefail
           rsync "$GADI:$STATE/plan.json" "$GADI:$STATE/result.bundle" "$RUNNER_TEMP/"
           branch=$(jq -r .branch "$RUNNER_TEMP/plan.json") tag=$(jq -r .tag "$RUNNER_TEMP/plan.json")
-          [[ $branch == "eval-$ENAME" && $tag =~ ^[A-Za-z0-9._+-]+$ ]] || { echo "::error::unexpected plan: $branch $tag"; exit 1; }
+          serial=${tag#"$ENAME-"}
+          [[ $branch == "eval-$ENAME" && $tag == "$ENAME-"* && $serial =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{3}$ ]] || { echo "::error::unexpected plan: $branch $tag"; exit 1; }
           git fetch "$RUNNER_TEMP/result.bundle" "refs/heads/$branch:refs/heads/$branch" "refs/tags/$tag:refs/tags/$tag"
-          git push origin "refs/heads/$branch" "refs/tags/$tag"
+          tip=$(git rev-parse "refs/heads/$branch")
+          [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$tip" && $(git show -s --format=%P "$tip") == "$BASE" ]] || exit 1
+          git push --atomic origin "refs/heads/$branch" "refs/tags/$tag"
           {
             echo "### $ENAME published"
             grep -oE 'https://figshare.com/articles/figure/[0-9]+' publish.log | tail -1 | sed 's/^/Figshare: /' || true

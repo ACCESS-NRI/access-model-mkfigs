@@ -280,6 +280,15 @@ The checkout and its sibling `checkout.ci` belong to that attempt. After a timeo
 and workflow revision. Recovery reuses the original commit and jobs. Retain the directory until
 publication or recovery finishes. Old runs can then be archived or removed by the maintainer.
 
+If Git fails after publication, re-run the failed publish job. A saved `plan.json` lets it
+finish the commit, tag or bundle without contacting Figshare again. If publication started
+but no final plan exists, retries stop. Check the article and version with the owner first.
+For a confirmed public version, use `mkfigs.pushit --check-figshare-upload` with the experiment
+and `--git-plan` in the publication checkout recorded in `checkout.ci/publication-path`.
+Verify the resulting plan before installing it as `checkout.ci/plan.json`. Only clear
+`publish-started` after confirming that publication did not occur. Git pushes are atomic
+across the branch and tag. Figshare and Git remain separate operations.
+
 ## Command reference
 
 | Command | Purpose |

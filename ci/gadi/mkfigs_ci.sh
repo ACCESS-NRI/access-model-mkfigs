@@ -241,8 +241,12 @@ publish)
     # Rebuild from the same base and patch as the runner. Keep the reviewed
     # checkout unchanged when pushit rewrites documentation and notebooks.
     original=$CHECKOUT
-    CHECKOUT="$STATE/publication"
-    if [[ ! -f $STATE/prepared ]]; then
+    exec 9>"$STATE/publication.lock"
+    flock -n 9 || { echo "Publication already in progress" >&2; exit 1; }
+    if [[ ! -f $STATE/uploaded ]]; then
+        # A failed clone or private upload can be retried from a fresh copy.
+        CHECKOUT=$(mktemp -d "$STATE/publication.XXXXXXXX")
+        echo "$CHECKOUT" > "$STATE/publication-path"
         git clone -q --no-checkout "https://github.com/$REPO.git" "$CHECKOUT"
         cd "$CHECKOUT"
         git fetch -q origin "$BASE"
@@ -256,39 +260,56 @@ publish)
         if [[ -s $STATE/changes.patch ]]; then git apply --index --binary "$STATE/changes.patch"; fi
         cp -a "$original/$relative" "$CHECKOUT/$relative"
         [[ $(snapshot "$CHECKOUT") == "$approved" ]] || { echo "Publication copy changed" >&2; exit 1; }
-        echo "$approved" > "$STATE/prepared"
+    else
+        CHECKOUT=$(cat "$STATE/publication-path")
+        [[ $(cat "$STATE/uploaded") == "$approved" ]] || exit 1
     fi
-    [[ $(cat "$STATE/prepared") == "$approved" ]] || exit 1
     cd "$CHECKOUT/$NB_DIR"
     load_python
     plan="$STATE/plan.json"
     field() { python3 -c 'import json, sys; v = json.load(open(sys.argv[1]))[sys.argv[2]]; print("\n".join(v) if isinstance(v, list) else v)' "$plan" "$1"; }
 
-    # A re-run of this step after this run's commit was made only rebuilds the bundle.
-    if [ -s "$plan" ] && git rev-parse -q --verify "refs/tags/$(field tag)" >/dev/null \
-       && [ "$(git rev-parse "$(field tag)^{commit}~1")" = "$BASE" ]; then
-        echo "Already committed and tagged $(field tag); rebuilding the bundle only."
-    else
-        FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --ename "$ENAME"   # create/update the private article, write docs pages
-        FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --publish --ename "$ENAME" --git-plan "$plan"
-        cd "$CHECKOUT"
-        branch=$(field branch) tag=$(field tag)
+    if [[ ! -f $STATE/uploaded ]]; then
+        git check-ref-format "refs/heads/eval-$ENAME"
+        FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --ename "$ENAME"
+        echo "$approved" > "$STATE/uploaded"
+    fi
+    if [[ ! -s $plan ]]; then
+        if [[ -f $STATE/publish-started ]]; then
+            echo "Publication outcome unknown. Check Figshare before retrying (see README)." >&2
+            exit 1
+        fi
+        echo "$approved" > "$STATE/publish-started"
+        FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --publish --ename "$ENAME" --git-plan "$plan.tmp"
+        mv "$plan.tmp" "$plan"
+    fi
+    unset FIGSHARE_TOKEN
+    cd "$CHECKOUT"
+    branch=$(field branch)
+    tag=$(field tag)
+    serial=${tag#"$ENAME-"}
+    [[ $branch == "eval-$ENAME" && $tag == "$ENAME-"* && $serial =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{3}$ ]] || exit 1
+    who=(-c "user.name=$ACTOR" -c "user.email=$ACTOR_ID+$ACTOR@users.noreply.github.com")
+    if [[ $(git rev-parse HEAD) == "$BASE" ]]; then
         git switch -q -C "$branch"
-        mapfile -t files < <(field files; field recommended_files)
-        for f in "${files[@]}"; do
+        field files > "$STATE/stage"
+        field recommended_files >> "$STATE/stage"
+        while IFS= read -r f; do
             if [ -e "$f" ] || git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then git add -- "$f"; fi
-        done
-        # Record the access-model-mkfigs that made the figures, if it isn't the pinned one.
+        done < "$STATE/stage"
         git add -- "$MKFIGS_DIR"
         mkfigs_version=$(git -C "$MKFIGS_DIR" describe --tags --always)
-        who=(-c "user.name=$ACTOR" -c "user.email=$ACTOR_ID+$ACTOR@users.noreply.github.com")
-        git "${who[@]}" commit -q -m "$(field commit_message)" \
+        message=$(field commit_message)
+        git "${who[@]}" commit -q -m "$message" \
             -m "Made by $RUN_URL with access-model-mkfigs $mkfigs_version."
-        git "${who[@]}" tag -a "$tag" -m "$(field tag_message)"
-        git --no-pager show --stat --format='%H %s' HEAD
     fi
-    cd "$CHECKOUT"
-    git bundle create -q "$STATE/result.bundle" "refs/heads/$(field branch)" "refs/tags/$(field tag)" "^$BASE"
+    [[ $(git rev-parse HEAD^) == "$BASE" && $(git symbolic-ref HEAD) == "refs/heads/$branch" ]] || exit 1
+    if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+        message=$(field tag_message)
+        git "${who[@]}" tag -a "$tag" -m "$message"
+    fi
+    [[ $(git rev-parse "refs/tags/$tag^{commit}") == "$(git rev-parse HEAD)" ]] || exit 1
+    git bundle create -q "$STATE/result.bundle" "refs/heads/$branch" "refs/tags/$tag" "^$BASE"
     echo "bundle written: $STATE/result.bundle"
     ;;
 

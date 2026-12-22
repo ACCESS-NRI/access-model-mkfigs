@@ -184,3 +184,58 @@ def test_snapshot_binds_preview_inputs(tmp_path):
     (copy / "link").symlink_to(output)
     with pytest.raises(ValueError, match="Unexpected link"):
         digest(tmp_path, copy)
+
+
+@pytest.mark.parametrize("failure", ["commit", "tag", "bundle", "publish"])
+def test_publication_retry(tmp_path, failure):
+    # No real Git identity, Figshare client, credentials or network calls.
+    body = GADI.read_text().split('    plan="$STATE/plan.json"', 1)[1].split('    echo "bundle written', 1)[0]
+    script = r"""
+set -euo pipefail
+cd "$STATE"
+plan="$STATE/plan.json"
+CHECKOUT=$STATE
+approved=example
+FIGSHARE_TOKEN=dummy
+ENAME=A
+BASE=base
+ACTOR=test
+ACTOR_ID=1
+MKFIGS_DIR=external
+RUN_URL=example
+python3() {
+    case "$*" in
+        *--publish*)
+            echo publish >> calls
+            [[ $FAIL != publish ]] || return 1
+            echo '{}' > "$plan.tmp" ;;
+        *--ename*) echo upload >> calls ;;
+        *) return 1 ;;
+    esac
+}
+git() {
+    case " $* " in
+        *" commit "*) [[ $FAIL != commit ]] || return 1; touch committed ;;
+        *" tag -a "*) [[ $FAIL != tag ]] || return 1; touch tagged ;;
+        *" bundle "*) [[ $FAIL != bundle ]] || return 1; touch bundled ;;
+        *" show-ref "*) test -f tagged ;;
+        *" symbolic-ref "*) echo refs/heads/eval-A ;;
+        *" HEAD^ "*) echo base ;;
+        *" rev-parse "*) if [[ -f committed ]]; then echo tip; else echo base; fi ;;
+    esac
+}
+""" + body.split("    if [[ ! -f $STATE/uploaded", 1)[0] + """
+field() {
+    case $1 in
+        branch) echo eval-A ;;
+        tag) echo A-2026.12.000 ;;
+        *) echo example ;;
+    esac
+}
+    if [[ ! -f $STATE/uploaded""" + body.split("    if [[ ! -f $STATE/uploaded", 1)[1]
+    first = shell(script, STATE=str(tmp_path), FAIL=failure)
+    assert first.returncode != 0
+    retry = shell(script, STATE=str(tmp_path), FAIL="")
+    assert (retry.returncode == 0) == (failure != "publish"), retry.stderr
+    assert (tmp_path / "bundled").exists() == (failure != "publish")
+    assert (tmp_path / "calls").read_text().splitlines() == ["upload", "publish"]
