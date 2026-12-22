@@ -30,7 +30,7 @@ def test_shell_syntax():
 @pytest.mark.parametrize("changes", [
     {"NOTEBOOKS": "   "}, {"ENAMES": "A\nB"}, {"NB_DIR": "/tmp"},
     {"NB_DIR": "a/../b"}, {"ENAMES": "A..B"}, {"GITHUB_REF": "refs/tags/test"},
-    {"GITHUB_EVENT_NAME": "pull_request"}, {"ENAMES": "A="}, {"NOTEBOOKS": "*"},
+    {"GITHUB_EVENT_NAME": "pull_request"}, {"ENAMES": "A="}, {"NOTEBOOKS": "*"}, {"NOTEBOOKS": "SST SST"},
     {},
 ])
 def test_plan(tmp_path, changes):
@@ -102,7 +102,7 @@ ssh() {
 rsync() {
     if [[ $1 == fake:* ]]; then cp "${1#fake:}" "$2"
     elif [[ $1 == ci.env ]]; then cp ci.env "${2#fake:}"
-    else cp request.json "${3#fake:}"; fi
+    else cp request.json "${4#fake:}"; fi
 }
 """ + step("run", "Send settings and script to Gadi")
     env = dict(RUNNER_TEMP=str(tmp_path), WORK=str(tmp_path), GITHUB_REPOSITORY="owner/paper",
@@ -125,3 +125,26 @@ rsync() {
     assert shell(script, **env).returncode == 0
     env.update(PARAMETERS="NYEARS=20")
     assert shell(script, **env).returncode != 0
+
+
+def test_restored_files_do_not_count_as_fresh(tmp_path):
+    import runpy
+    separate = runpy.run_path(str(GADI.with_name("selection.py")))["separate"]
+    urls = tmp_path / "urls"
+    urls.write_text('{"SST":"old","MLD":"old"}')
+    (tmp_path / "mkmd").mkdir()
+    for nb in ("SST", "MLD"):
+        (tmp_path / f"{nb}_rendered.ipynb").write_text('{"cells":[]}')
+        (tmp_path / f"mkmd/{nb}.md").touch()
+    separate(["SST"], tmp_path, urls, tmp_path / "old")
+    assert not (tmp_path / "mkmd/SST.md").exists()
+    assert (tmp_path / "old/SST_rendered.ipynb").exists()
+    assert (tmp_path / "MLD_rendered.ipynb").exists()
+    with pytest.raises(SystemExit, match="Incomplete restore"):
+        separate([], tmp_path, urls, tmp_path / "other")
+
+
+def test_recovery_links_current_artifact_and_original_source():
+    script = step("run", "Build the site and the preview page (no Figshare)")
+    assert '--run-url "$RUN_URL"' in script
+    assert 'Source: $SOURCE_URL' in script and 'SOURCE_SHA:0:7' in script

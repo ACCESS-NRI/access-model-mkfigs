@@ -150,11 +150,13 @@ prepare)
     python3 -m mkfigs.set_experiment --ename "$ENAME" --esmdir "$ESMDIR" --note "$RUN_URL" \
         ${NOTEBOOKS:+--notebooks $NOTEBOOKS} ${PARAMETERS:+--parameters $PARAMETERS}
     python3 -c 'from mkfigs.pushit import parse_mkfigs_sh; print(*parse_mkfigs_sh()[2], sep="\n")' > "$STATE/requested.txt"
-    grep -q '[^[:space:]]' "$STATE/requested.txt" || { echo "No notebooks selected" >&2; exit 1; }
+    python3 "$STATE/selection.py" "$STATE/requested.txt" "$NOTEBOOKS"
     # The parameters this run uses (given, or kept from mkfigs.sh), for the run summary.
     run_parameters=$(bash -c 'source <(grep -E "^[[:space:]]*(export[[:space:]]+)?MKFIGS_PARAMETERS=" mkfigs.sh | tail -1); echo "${MKFIGS_PARAMETERS:-}"')
     if [ "$published" = yes ]; then
-        python3 -m mkfigs.restore --ename "$ENAME"   # the published notebooks, from Figshare
+        python3 -m mkfigs.restore --ename "$ENAME"
+        python3 "$STATE/selection.py" "$STATE/requested.txt" "$NOTEBOOKS" \
+            "mkfigs_output_$ENAME" "$CHECKOUT/documentation/docs/pages/experiments/$ENAME/notebooks_urls.json"
     fi
     cd "$CHECKOUT"
     git --no-pager diff --stat "$BASE" -- . ":(exclude)$MKFIGS_DIR"

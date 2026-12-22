@@ -127,7 +127,12 @@ jobs:
           [[ "$ENAMES$NOTEBOOKS$PARAMETERS" != *$'\n'* && "$ENAMES$NOTEBOOKS$PARAMETERS" != *$'\r'* ]] \
             || fail "Use single-line inputs"
           set -f  # Split lists without expanding file globs.
-          for nb in $NOTEBOOKS; do [[ $nb =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "notebooks: bad name '$nb'"; done
+          selected=" "
+          for nb in $NOTEBOOKS; do
+            [[ $nb =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "notebooks: bad name '$nb'"
+            [[ $selected != *" $nb "* ]] || fail "Duplicate notebook: $nb"
+            selected+="$nb "
+          done
           [[ $mode == new || $NOTEBOOKS =~ [^[:space:]] ]] || fail "notebooks: list the notebooks to run"
           [[ $NB_DIR =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] || fail "notebooks-dir: bad path"
           seen=" "
@@ -257,7 +262,7 @@ jobs:
           else
             ssh "$GADI" mkdir -p "$(printf %q "$root")"
             ssh "$GADI" mkdir "$(printf %q "$root/$key")" "$(printf %q "$STATE")"
-            rsync mkfigs-ci/ci/gadi/mkfigs_ci.sh request.json "$GADI:$STATE/"
+            rsync mkfigs-ci/ci/gadi/mkfigs_ci.sh mkfigs-ci/ci/gadi/selection.py request.json "$GADI:$STATE/"
             {
               printf 'MODE=%q\n' "$MODE";             printf 'WORK=%q\n' "$WORK"
               printf 'REPO=%q\n' "$GITHUB_REPOSITORY"; printf 'REF=%q\n' "$GITHUB_REF_NAME"
@@ -328,10 +333,12 @@ jobs:
           set -euo pipefail
           m=paper/external/access-model-mkfigs
           if [ "$(git -C $m rev-parse HEAD)" != "$MKFIGS_COMMIT" ]; then
-            git -C $m fetch -q --depth 1 origin "$MKFIGS_COMMIT" && git -C $m checkout -q --detach "$MKFIGS_COMMIT"
+            git -C $m fetch -q --depth 1 origin "$MKFIGS_COMMIT"
+            git -C $m checkout -q --detach "$MKFIGS_COMMIT"
+            [[ $(git -C "$m" rev-parse HEAD) == "$MKFIGS_COMMIT" ]]
           fi
           [ -s "$RUNNER_TEMP/changes.patch" ] && git -C paper apply --binary "$RUNNER_TEMP/changes.patch"
-          git -C paper status --short | head -50
+          git -C paper status --short | sed -n '1,50p'
 
       - name: Copy the run output back
         run: |
@@ -360,8 +367,8 @@ jobs:
           python mkfigs-ci/ci/gadi/check_results.py "$RUNNER_TEMP/requested.txt" \
             "paper/$NB_DIR/mkfigs_output_$ENAME" "$RUNNER_TEMP/preview/pushit.log"
           python -m mkfigs.gallery "$RUNNER_TEMP/preview/site" "$ENAME" "preview-$ENAME.html" \
-            --run-url "$SOURCE_URL" --artifact "site-$ENAME" \
-            --note "$NOTE${RUN_PARAMETERS:+ Papermill parameters: $RUN_PARAMETERS.} Artifacts are kept for 10 days."
+            --run-url "$RUN_URL" --artifact "site-$ENAME" \
+            --note "$NOTE Source: $SOURCE_URL.${RUN_PARAMETERS:+ Papermill parameters: $RUN_PARAMETERS.} Artifacts are kept for 10 days."
 
       - name: Attach the preview page (opens in the browser)
         id: page
