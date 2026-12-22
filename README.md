@@ -203,15 +203,15 @@ names, the `qstat` wait and the `rsync` of results.
 
 | Mode | Run from | What runs | Publishes? |
 |---|---|---|---|
-| `new experiment` | `main` only | The `mkfigs.sh` array, or the listed notebooks | Yes, after a second approval |
-| `update a published experiment` | `main` only | Only the listed notebooks, on top of `eval-<ENAME>`; earlier results restored | Yes, as a new Figshare version |
+| `new experiment` | default branch only | The `mkfigs.sh` array, or the listed notebooks | Yes, after a second approval |
+| `update a published experiment` | default branch only | Only the listed notebooks, on top of `eval-<ENAME>`; earlier results restored | Yes, as a new Figshare version |
 | `preview a branch` | any branch of the repo | The listed notebooks, on one or more experiments | Never |
 
 Jobs: `plan` checks the inputs; `run` (environment `mkfigs`, no Figshare token, once per experiment) runs the
 notebooks on Gadi and builds a preview on the runner (`mkfigs-preview`, `mkfigs-gallery`), attached to the run
 for 10 days; `publish` (environment `mkfigs-publish`) uploads to Figshare, runs `mkfigs.pushit --publish`,
-commits and tags on Gadi, and pushes `eval-<ENAME>` and the tag from the runner. Only branches of the paper
-repo are run, never forks; the modes refuse the wrong kind of experiment, and an update's publish refuses if
+commits and tags on Gadi, and pushes `eval-<ENAME>` and the tag from the runner. Only manual dispatches on branches of the calling
+repository are accepted; the modes refuse the wrong kind of experiment, and an update's publish refuses if
 `eval-<ENAME>` moved meanwhile.
 
 ### One-off set-up in a paper repo
@@ -229,6 +229,7 @@ repo are run, never forks; the modes refuse the wrong kind of experiment, and an
          ename: {description: "Experiment name (preview: one or more)", required: true}
          esm_file: {description: "Datastore .json on Gadi (update: blank = as published)", required: false, default: ""}
          notebooks: {description: "Notebooks to run (needed for update and preview)", required: false, default: ""}
+         parameters: {description: "Extra papermill parameters (e.g. NYEARS=5)", type: string, default: ""}
          pick_up_jobs: {description: "Pick up the last run's jobs", type: boolean, default: false}
          mkfigs_version: {description: "access-model-mkfigs to run", type: choice, options: [pinned, latest release, master], default: pinned}
    concurrency:   # one new/update run per experiment at a time (previews are queued per experiment inside)
@@ -243,6 +244,7 @@ repo are run, never forks; the modes refuse the wrong kind of experiment, and an
          ename: ${{ inputs.ename }}
          esm_file: ${{ inputs.esm_file }}
          notebooks: ${{ inputs.notebooks }}
+         parameters: ${{ inputs.parameters }}
          pick_up_jobs: ${{ inputs.pick_up_jobs }}
          mkfigs_version: ${{ inputs.mkfigs_version }}
          notebooks-dir: notebooks        # notebooks/polished-python for access-cm3-paper-1

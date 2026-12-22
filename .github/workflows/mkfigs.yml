@@ -111,9 +111,14 @@ jobs:
           if [[ $mode != preview && $GITHUB_REF != "refs/heads/$DEFAULT_BRANCH" ]]; then
             fail "'$MODE_LABEL' runs from $DEFAULT_BRANCH only (this is $GITHUB_REF_NAME). To try a branch, use 'preview a branch'."
           fi
+          [[ $GITHUB_REF == refs/heads/* && $GITHUB_EVENT_NAME == workflow_dispatch ]] \
+            || fail "Use a manual run on a branch of this repository"
+          [[ "$ENAMES$NOTEBOOKS$PARAMETERS" != *$'\n'* && "$ENAMES$NOTEBOOKS$PARAMETERS" != *$'\r'* ]] \
+            || fail "Use single-line inputs"
+          set -f  # Split lists without expanding file globs.
           for nb in $NOTEBOOKS; do [[ $nb =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail "notebooks: bad name '$nb'"; done
-          [[ $mode == new || -n $NOTEBOOKS ]] || fail "notebooks: list the notebooks to run"
-          [[ $NB_DIR =~ ^[A-Za-z0-9._/-]+$ && $NB_DIR != *..* ]] || fail "notebooks-dir: bad path"
+          [[ $mode == new || $NOTEBOOKS =~ [^[:space:]] ]] || fail "notebooks: list the notebooks to run"
+          [[ $NB_DIR =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$ ]] || fail "notebooks-dir: bad path"
           seen=" "
           for p in $PARAMETERS; do   # the same checks as mkfigs.run.parse_parameters
             [[ $p =~ ^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9._:/+-]+$ ]] \
@@ -138,6 +143,8 @@ jobs:
           for e in "${entries[@]}"; do
             name=${e%%=*}; esm=; [[ $e == *=* ]] && esm=${e#*=}
             [[ $name =~ $name_re ]] || fail "ename: '$name': letters, digits, . _ + - only"
+            git check-ref-format "refs/heads/eval-$name" || fail "Invalid Git experiment name: $name"
+            [[ $e != *= ]] || fail "Missing datastore for $name"
             [ -z "$esm" ] || esm_ok "$esm" || fail "ename: '$e': datastore must be a .json under /g/data/<project>/ or /scratch/<project>/"
             matrix=$(jq -c --arg n "$name" --arg e "$esm" '. + [{ename: $n, esm: $e}]' <<< "$matrix")
           done
