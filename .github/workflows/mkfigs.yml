@@ -69,7 +69,7 @@ on:
         description: >-
           access-model-mkfigs to run: 'pinned' (new: the branch's external/access-model-mkfigs;
           update and preview of a published experiment: the version it was made with),
-          'latest release' (newest v* tag) or 'master'. A non-pinned version is recorded.
+          'latest release' (GitHub's latest published release) or 'master'. A non-pinned version is recorded.
         type: string
         default: pinned
 
@@ -172,9 +172,13 @@ jobs:
             pinned) mkfigs_sha= ;;
             master) mkfigs_sha=$(git ls-remote "$url" refs/heads/master | cut -f1) ;;
             "latest release")
-              tag=$(git ls-remote --tags --refs "$url" 'v*' | sed 's#.*refs/tags/##' | sort -V | tail -1)
-              # An annotated tag's commit is the peeled ^{} line, which sorts last.
-              mkfigs_sha=$(git ls-remote "$url" "refs/tags/$tag" "refs/tags/$tag^{}" | sort -k2 | tail -1 | cut -f1)
+              tag=$(curl -fsSL --retry 2 "$GITHUB_API_URL/repos/$MKFIGS_REPO/releases/latest" |
+                    jq -er 'select(.draft == false and .prerelease == false) | .tag_name | strings') \
+                || fail "Could not resolve a published release for $MKFIGS_REPO"
+              git check-ref-format "refs/tags/$tag" || fail "Invalid release tag"
+              # Prefer the peeled commit when the release uses an annotated tag.
+              mkfigs_sha=$(git ls-remote "$url" "refs/tags/$tag" "refs/tags/$tag^{}" |
+                           awk -v ref="refs/tags/$tag" '$2 == ref {id=$1} $2 == ref "^{}" {peeled=$1} END {print peeled ? peeled : id}')
               echo "latest access-model-mkfigs release: $tag" ;;
             *) fail "mkfigs_version: pinned, latest release or master" ;;
           esac

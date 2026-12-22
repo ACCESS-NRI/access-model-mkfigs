@@ -252,3 +252,29 @@ def test_resume_refuses_changed_publication_copy(tmp_path):
     (tmp_path / "uploaded-tree").write_text("original")
     result = shell("approved=approved\npublication_digest() { echo changed; }\n" + script, STATE=str(tmp_path))
     assert result.returncode != 0 and "checkout changed" in result.stderr
+
+
+@pytest.mark.parametrize("prerelease, expected", [("true", False), ("false", True)])
+def test_latest_release(tmp_path, prerelease, expected):
+    # Intercept the API and ls-remote before running the shipped planning step.
+    script = """
+curl() {
+    [[ ${!#} == https://api.example/repos/example/repo/releases/latest ]] || return 1
+    printf '{"tag_name":"v1.2.3","draft":false,"prerelease":%s}' "$PRERELEASE"
+}
+git() {
+    if [[ $1 == check-ref-format ]]; then command git "$@"; return; fi
+    [[ $1 == ls-remote && $3 == refs/tags/v1.2.3 ]] || return 1
+    printf '%s\\trefs/tags/v1.2.3^{}\\n' "$COMMIT"
+    printf '%s\\trefs/tags/v1.2.3\\n' "$OBJECT"
+}
+""" + step("plan", "Check inputs and list the experiments")
+    result = shell(script, MODE_LABEL="preview a branch", GITHUB_REF="refs/heads/test",
+                   GITHUB_EVENT_NAME="workflow_dispatch", ENAMES="A", NOTEBOOKS="SST",
+                   NB_DIR="notebooks", ESM_FILE="", PARAMETERS="", MKFIGS_VERSION="latest release",
+                   MKFIGS_REPO="example/repo", GITHUB_API_URL="https://api.example",
+                   GITHUB_REF_NAME="test", GITHUB_OUTPUT=str(tmp_path / "outputs"),
+                   PRERELEASE=prerelease, COMMIT="a" * 40, OBJECT="b" * 40)
+    assert (result.returncode == 0) == expected, result.stderr
+    if expected:
+        assert "mkfigs_sha=" + "a" * 40 in (tmp_path / "outputs").read_text()
