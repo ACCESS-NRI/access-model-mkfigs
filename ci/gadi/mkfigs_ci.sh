@@ -46,17 +46,30 @@ if ! command -v qsub >/dev/null || ! command -v module >/dev/null; then
 fi
 
 load_python() {   # the conda module mkfigs.sh itself loads, and the repo's pinned mkfigs
-    local lines
-    lines=$(grep -E '^[[:space:]]*module[[:space:]]+(purge|use|load)[[:space:]]' "$CHECKOUT/$NB_DIR/mkfigs.sh" || true)
-    [ -n "$lines" ] || { echo "no 'module load' lines in mkfigs.sh" >&2; exit 1; }
-    set +eu; eval "$lines"; set -eu
+    local line loaded=no
+    local -a words
+    while IFS= read -r line || [[ -n $line ]]; do
+        read -ra words <<< "${line%%#*}"
+        [[ ${words[0]:-} == module ]] || continue
+        case ${words[1]:-} in
+            purge) [[ ${#words[@]} == 2 ]] || exit 1 ;;
+            use|load)
+                [[ ${#words[@]} == 3 && ${words[2]} =~ ^[a-zA-Z0-9_./+-]+$ ]] || {
+                    echo "Expected a single literal module argument" >&2; exit 1;
+                }
+                if [[ ${words[1]} == load ]]; then loaded=yes; fi ;;
+            *) continue ;;
+        esac
+        module "${words[@]:1}" </dev/null || { echo "Module command failed: $line" >&2; exit 1; }
+    done < "$CHECKOUT/$NB_DIR/mkfigs.sh"
+    [[ $loaded == yes ]] || { echo "No module load in mkfigs.sh" >&2; exit 1; }
     export PYTHONPATH="$CHECKOUT/$MKFIGS_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 }
 
 read_token() {
     IFS= read -r FIGSHARE_TOKEN || true
     [ -n "${FIGSHARE_TOKEN:-}" ] || { echo "no Figshare token on stdin" >&2; exit 1; }
-    export FIGSHARE_TOKEN
+    export -n FIGSHARE_TOKEN
 }
 
 # The name may contain regex punctuation and may prefix another experiment.
@@ -142,9 +155,8 @@ prepare)
 
     [[ ! -e "$CHECKOUT/$NB_DIR/mkfigs_output_$ENAME" ]] || { echo "Unexpected existing output" >&2; exit 1; }
     load_python
-    python3 -c 'import mkfigs.set_experiment, mkfigs.gallery, mkfigs.pushit' 2>/dev/null || {
-        echo "This access-model-mkfigs is too old for the CI workflow (no mkfigs.set_experiment" >&2
-        echo "or mkfigs.gallery). Bump the submodule, or run with mkfigs_version 'latest release'." >&2; exit 1; }
+    python3 -c 'import mkfigs.set_experiment, mkfigs.gallery, mkfigs.pushit' || {
+        echo "mkfigs import failed. Check the traceback, environment and pinned version." >&2; exit 1; }
     cd "$CHECKOUT/$NB_DIR"
     # shellcheck disable=SC2086  # NOTEBOOKS is a validated, space-separated list
     python3 -m mkfigs.set_experiment --ename "$ENAME" --esmdir "$ESMDIR" --note "$RUN_URL" \
@@ -152,7 +164,20 @@ prepare)
     python3 -c 'from mkfigs.pushit import parse_mkfigs_sh; print(*parse_mkfigs_sh()[2], sep="\n")' > "$STATE/requested.txt"
     python3 "$STATE/selection.py" "$STATE/requested.txt" "$NOTEBOOKS"
     # The parameters this run uses (given, or kept from mkfigs.sh), for the run summary.
-    run_parameters=$(bash -c 'source <(grep -E "^[[:space:]]*(export[[:space:]]+)?MKFIGS_PARAMETERS=" mkfigs.sh | tail -1); echo "${MKFIGS_PARAMETERS:-}"')
+    run_parameters=$(python3 - <<'PY'
+import re
+import shlex
+
+parameters = ""
+for line in open("mkfigs.sh"):
+    if re.match(r"^\s*(export\s+)?MKFIGS_PARAMETERS=", line):
+        assignment, = shlex.split(line.split("=", 1)[1], comments=True)
+        if any(c in assignment for c in "$\x60\n\r"):
+            raise SystemExit("Expected literal MKFIGS_PARAMETERS")
+        parameters = assignment
+print(parameters)
+PY
+)
     if [ "$published" = yes ]; then
         python3 -m mkfigs.restore --ename "$ENAME"
         python3 "$STATE/selection.py" "$STATE/requested.txt" "$NOTEBOOKS" \
@@ -215,8 +240,8 @@ publish)
        && [ "$(git rev-parse "$(field tag)^{commit}~1")" = "$BASE" ]; then
         echo "Already committed and tagged $(field tag); rebuilding the bundle only."
     else
-        python3 -m mkfigs.pushit --ename "$ENAME"   # create/update the private article, write docs pages
-        python3 -m mkfigs.pushit --publish --ename "$ENAME" --git-plan "$plan"
+        FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --ename "$ENAME"   # create/update the private article, write docs pages
+        FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --publish --ename "$ENAME" --git-plan "$plan"
         cd "$CHECKOUT"
         branch=$(field branch) tag=$(field tag)
         git switch -q -C "$branch"

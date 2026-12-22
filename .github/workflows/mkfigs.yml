@@ -228,12 +228,14 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: mkfigs-ci
+          persist-credentials: false
           sparse-checkout: ci/gadi
 
       # Copied from ACCESS-NRI/COSIMA-recipes-workflow, via access-om3-live.
       - name: Configure SSH for Gadi
         env:
           GADI_KEY: ${{ secrets.GADI_KEY }}
+          GADI_KNOWN_HOSTS: ${{ vars.GADI_KNOWN_HOSTS }}
           GADI_KEY_PASSPHRASE: ${{ secrets.GADI_KEY_PASSPHRASE }}
         run: bash mkfigs-ci/ci/gadi/ssh_setup.sh
 
@@ -324,6 +326,7 @@ jobs:
         with:
           ref: ${{ steps.runinfo.outputs.base }}
           path: paper
+          persist-credentials: false
           submodules: recursive
 
       - name: Apply the run's edits and its access-model-mkfigs
@@ -344,6 +347,7 @@ jobs:
         run: |
           set -euo pipefail
           rsync -a "$GADI:$CHECKOUT/$NB_DIR/mkfigs_output_$ENAME" "paper/$NB_DIR/"
+          ssh-agent -k >/dev/null
           du -sh "paper/$NB_DIR/mkfigs_output_$ENAME"
 
       - uses: actions/setup-python@v6
@@ -479,11 +483,13 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: mkfigs-ci
+          persist-credentials: false
           sparse-checkout: ci/gadi
 
       - name: Configure SSH for Gadi
         env:
           GADI_KEY: ${{ secrets.GADI_KEY }}
+          GADI_KNOWN_HOSTS: ${{ vars.GADI_KNOWN_HOSTS }}
           GADI_KEY_PASSPHRASE: ${{ secrets.GADI_KEY_PASSPHRASE }}
         run: bash mkfigs-ci/ci/gadi/ssh_setup.sh
 

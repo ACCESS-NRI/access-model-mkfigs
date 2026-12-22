@@ -148,3 +148,16 @@ def test_recovery_links_current_artifact_and_original_source():
     script = step("run", "Build the site and the preview page (no Figshare)")
     assert '--run-url "$RUN_URL"' in script
     assert 'Source: $SOURCE_URL' in script and 'SOURCE_SHA:0:7' in script
+
+
+@pytest.mark.parametrize("line, success", [
+    ("module load conda/analysis3-26.08 # pinned", True),
+    ("module load missing", False), ("module load x y", False),
+])
+def test_load_python(tmp_path, line, success):
+    (tmp_path / "mkfigs.sh").write_text(f"module purge\nmodule use /test/modules\n{line}\n")
+    code = GADI.read_text().split("load_python() {", 1)[1].split("read_token()", 1)[0]
+    script = 'module() { echo "$*"; [[ $* != "load missing" ]]; }\nload_python() {' + code + "load_python"
+    result = shell(script, CHECKOUT=str(tmp_path), NB_DIR=".", MKFIGS_DIR="mkfigs")
+    assert (result.returncode == 0) == success
+    assert result.stdout.startswith("purge\nuse /test/modules\n")

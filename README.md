@@ -250,7 +250,6 @@ repository are accepted; the modes refuse the wrong kind of experiment, and an u
          pick_up_jobs: ${{ inputs.pick_up_jobs }}
          mkfigs_version: ${{ inputs.mkfigs_version }}
          notebooks-dir: notebooks        # notebooks/polished-python for access-cm3-paper-1
-       secrets: inherit
    ```
 
 3. A repo admin creates two environments under **Settings → Environments**:
@@ -261,7 +260,13 @@ repository are accepted; the modes refuse the wrong kind of experiment, and an u
    | Prevent self-review | off | **on** |
    | Allow administrators to bypass | either | **off** |
    | Secrets | `GADI_USER`, `GADI_KEY` (and `GADI_KEY_PASSPHRASE` if it has one), `GADI_WORK_DIR` | the same, plus `FIGSHARE_TOKEN` |
-   | Variables | `GADI_PROJECT` (NCI project the jobs are charged to) | |
+   | Variables | `GADI_PROJECT` (NCI project the jobs are charged to), `GADI_KNOWN_HOSTS` | `GADI_KNOWN_HOSTS` |
+
+   Set `GADI_KNOWN_HOSTS` to complete known_hosts lines for gadi.nci.org.au verified with NCI.
+   Restrict the publish environment to the default branch. GitHub requires one approval from the
+   listed reviewers. Approve previews only for code trusted to run under the Gadi account.
+   The launcher should use literal `module purge`, `module use PATH` and `module load NAME`
+   commands on separate lines. Each use/load line takes one argument.
 
    Keep these secrets **only** in the environments, not as repository secrets: a repository secret
    can be read by a workflow on any branch, without approval. Use an SSH key made just for this
