@@ -267,7 +267,10 @@ jobs:
           deadline=$((SECONDS + 300 * 60))
           while true; do
             s=$(gadi status) || s="(could not reach Gadi; trying again)"; echo "$(date -u +%H:%MZ) $s"
-            [[ $s == *state=F* ]] && break
+            if [[ $s == *" state=F "* ]]; then
+              [[ $s == *" exit=0" ]] || { echo "::error::PBS job failed or has no exit status: $s"; exit 1; }
+              break
+            fi
             if [ "$SECONDS" -ge "$deadline" ]; then
               echo "::error::The jobs are still running after 5 h. Run this workflow again with 'pick_up_jobs' ticked once they finish."
               exit 1
@@ -283,6 +286,7 @@ jobs:
           set -euo pipefail
           ssh "$GADI" cat "$(printf %q "$STATE/run.env")" > run.env
           rsync "$GADI:$STATE/changes.patch" "$RUNNER_TEMP/changes.patch"
+          rsync "$GADI:$STATE/requested.txt" "$RUNNER_TEMP/requested.txt"
           source run.env
           [[ $BASE =~ ^[0-9a-f]{40}$ && $MKFIGS_COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad run.env"; exit 1; }
           { echo "base=$BASE"; echo "mkfigs_commit=$MKFIGS_COMMIT"; echo "esmdir=$ESMDIR"
@@ -332,6 +336,8 @@ jobs:
             *)           NOTE="Built from $GITHUB_REPOSITORY at ${BASE:0:7} ($GITHUB_REF_NAME)." ;;
           esac
           python -m mkfigs.preview --ename "$ENAME" --preview-dir "$RUNNER_TEMP/preview" paper
+          python mkfigs-ci/ci/gadi/check_results.py "$RUNNER_TEMP/requested.txt" \
+            "paper/$NB_DIR/mkfigs_output_$ENAME" "$RUNNER_TEMP/preview/pushit.log"
           python -m mkfigs.gallery "$RUNNER_TEMP/preview/site" "$ENAME" "preview-$ENAME.html" \
             --run-url "$RUN_URL" --artifact "site-$ENAME" \
             --note "$NOTE${RUN_PARAMETERS:+ Papermill parameters: $RUN_PARAMETERS.} Artifacts are kept for 10 days."

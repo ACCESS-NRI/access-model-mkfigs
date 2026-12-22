@@ -56,3 +56,34 @@ d refs/tags/A+B-2026.02.000-extra
 TAGS
 """, ENAME="A+B")
     assert result.stdout.strip() == "A+B-2026.02.000 c"
+
+
+@pytest.mark.parametrize("code", ["1", "137", "", "0"])
+def test_wait_requires_success(code):
+    script = step("run", "Wait for the PBS jobs").replace("source gadi.sh", """
+gadi() { echo "job=123 state=F exit=$CODE"; }
+sleep() { exit 2; }
+""")
+    assert shell(script, CODE=code).returncode == (0 if code == "0" else 1)
+
+
+@pytest.mark.parametrize("status, preview, success", [
+    ("OK", "OK", True), ("FAILED", "OK", False), ("", "OK", False),
+    ("OK", "PREV COMMITTED", False), ("legacy", "OK", True),
+])
+def test_notebook_gate(tmp_path, status, preview, success):
+    import sys
+    md = tmp_path / "mkmd"
+    md.mkdir()
+    (tmp_path / "requested").write_text("SST\n")
+    (tmp_path / "SST_rendered.ipynb").touch()
+    (tmp_path / "preview").write_text(f"  {preview}     SST\n")
+    if status == "legacy":
+        (md / "mkfigs_run.log").write_text("time INFO OK     SST\n")
+    else:
+        (md / "status").mkdir()
+        if status:
+            (md / "status/SST.txt").write_text(status)
+    proc = subprocess.run([sys.executable, GADI.with_name("check_results.py"),
+                           "requested", ".", "preview"], cwd=tmp_path)
+    assert (proc.returncode == 0) == success

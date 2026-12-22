@@ -147,6 +147,8 @@ prepare)
     # shellcheck disable=SC2086  # NOTEBOOKS is a validated, space-separated list
     python3 -m mkfigs.set_experiment --ename "$ENAME" --esmdir "$ESMDIR" --note "$RUN_URL" \
         ${NOTEBOOKS:+--notebooks $NOTEBOOKS} ${PARAMETERS:+--parameters $PARAMETERS}
+    python3 -c 'from mkfigs.pushit import parse_mkfigs_sh; print(*parse_mkfigs_sh()[2], sep="\n")' > "$STATE/requested.txt"
+    grep -q '[^[:space:]]' "$STATE/requested.txt" || { echo "No notebooks selected" >&2; exit 1; }
     # The parameters this run uses (given, or kept from mkfigs.sh), for the run summary.
     run_parameters=$(bash -c 'source <(grep -E "^[[:space:]]*(export[[:space:]]+)?MKFIGS_PARAMETERS=" mkfigs.sh | tail -1); echo "${MKFIGS_PARAMETERS:-}"')
     if [ "$published" = yes ]; then
@@ -167,14 +169,15 @@ submit)
     if [ -f "$CHECKOUT/$MKFIGS_DIR/src/mkfigs/submit.py" ] \
        && grep -q 'MKFIGS_NOTEBOOKS:-' mkfigs.sh; then
         # One job per notebook plus a summary job that waits for all of them: wait for that.
-        out=$(python3 -m mkfigs.submit)
+        python3 -m mkfigs.submit | tee "$STATE/submission.log" >&2
+        out=$(cat "$STATE/submission.log")
         echo "$out" >&2
         job=$(sed -n 's/^ *-> *//p' <<< "$out" | tail -1)
     else
         echo "Running all notebooks in one job (qsub mkfigs.sh)" >&2
         job=$(qsub -P "$PROJECT" mkfigs.sh)
     fi
-    [ -n "$job" ] || { echo "could not read a job id from qsub" >&2; exit 1; }
+    [[ $job =~ ^[0-9]+([.][A-Za-z0-9_.-]+)?$ ]] || { echo "could not read a job id from qsub" >&2; exit 1; }
     echo "$job" > "$STATE/jobid"
     echo "jobid=$job"
     ;;
