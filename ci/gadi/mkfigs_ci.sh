@@ -59,14 +59,32 @@ read_token() {
     export FIGSHARE_TOKEN
 }
 
+# The name may contain regex punctuation and may prefix another experiment.
+latest_render() {
+    local ref tag serial
+    while read -r oid ref; do
+        tag=${ref#refs/tags/}
+        serial=${tag#"$ENAME-"}
+        if [[ $tag == "$ENAME-"* && $serial =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{3}$ ]]; then
+            echo "$tag $oid"
+        fi
+    done | LC_ALL=C sort | tail -1
+}
+
+remote_snapshot() {
+    remote_eval=$(git ls-remote --heads origin "refs/heads/eval-$ENAME" | cut -f1)
+    render=$(git ls-remote --tags --refs origin "refs/tags/$ENAME-*" | latest_render)
+    published_tag=${render%% *}
+}
+
 case $CMD in
 prepare)
     mkdir -p "$(dirname "$CHECKOUT")"
     [ -d "$CHECKOUT/.git" ] || git clone -q "https://github.com/$REPO.git" "$CHECKOUT"
     cd "$CHECKOUT"
     git fetch -q --force --tags origin "$SHA"
-    remote_eval=$(git ls-remote --heads origin "eval-$ENAME" | cut -f1)
-    published_tag=$(git tag -l "$ENAME-*" | sort -V | tail -1)
+    remote_snapshot
+    printf '%s\n%s\n' "$remote_eval" "$render" > "$STATE/refs"
     published=$([ -n "$remote_eval$published_tag" ] && echo yes || echo no)
 
     case $MODE/$published in
@@ -79,10 +97,10 @@ prepare)
     esac
     if [ "$published" = yes ]; then   # update, or a preview of a published experiment
         if [ -n "$remote_eval" ]; then
-            git fetch -q origin "eval-$ENAME"
-            BASE=$(git rev-parse FETCH_HEAD); from="eval-$ENAME"
+            BASE=$remote_eval; from="eval-$ENAME"
+            git fetch -q origin "$BASE"
         else   # older experiments may have only a tag
-            BASE=$(git rev-parse "$published_tag^{commit}"); from=$published_tag
+            BASE=$(git rev-parse "${render##* }^{commit}"); from=$published_tag
         fi
     else
         BASE=$SHA; from="$REF"
@@ -174,17 +192,10 @@ publish)
     # shellcheck source=/dev/null
     source "$STATE/run.env"   # BASE: what the commit goes on top of
     cd "$CHECKOUT"
-    remote_eval=$(git ls-remote --heads origin "eval-$ENAME" | cut -f1)
-    if [ "$MODE" = preview ]; then
-        echo "This is a preview run: it cannot publish." >&2; exit 1
-    fi
-    if [ "$MODE" = new ] && [ -n "$remote_eval" ]; then
-        echo "$ENAME was published while this run was going (eval-$ENAME exists). Nothing was published." >&2
-        exit 1
-    fi
-    if [ "$MODE" = update ] && [ -n "$remote_eval" ] && [ "$remote_eval" != "$BASE" ]; then
-        echo "eval-$ENAME has moved since this run started (${BASE:0:7} -> ${remote_eval:0:7})." >&2
-        echo "Nothing was published. Run the update again." >&2
+    [[ $MODE == new || $MODE == update ]] || { echo "Cannot publish this mode" >&2; exit 1; }
+    remote_snapshot
+    if ! printf '%s\n%s\n' "$remote_eval" "$render" | cmp -s - "$STATE/refs"; then
+        echo "Published branch or render tag changed. Prepare a new preview." >&2
         exit 1
     fi
     cd "$CHECKOUT/$NB_DIR"

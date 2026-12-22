@@ -43,3 +43,16 @@ def test_plan(tmp_path, changes):
     assert (result.returncode != 0) == bool(changes), result.stderr
     if not changes:
         assert '"ename":"B"' in (tmp_path / "outputs").read_text()
+
+
+def test_exact_tag_filter():
+    script = GADI.read_text().split("latest_render() {", 1)[1].split("remote_snapshot()", 1)[0]
+    result = shell("latest_render() {" + script + """
+latest_render <<'TAGS'
+a refs/tags/A+B-2026.01.001
+b refs/tags/A+B-test-2026.11.000
+c refs/tags/A+B-2026.02.000
+d refs/tags/A+B-2026.02.000-extra
+TAGS
+""", ENAME="A+B")
+    assert result.stdout.strip() == "A+B-2026.02.000 c"
