@@ -2,9 +2,9 @@
 # see "Running from GitHub Actions" in README.md for the caller workflow and the one-off set-up.
 #
 # Three modes:
-#   new experiment                 From main. Run the notebooks for an experiment not yet published.
-#   update a published experiment  From main. Start from its eval-<ENAME> branch, take ONLY the
-#                                  listed notebooks from main, restore the earlier results.
+#   new experiment                 From the default branch. Run the notebooks for an experiment not yet published.
+#   update a published experiment  From the default branch. Start from its eval-<ENAME> branch, take ONLY the
+#                                  listed notebooks from the default branch, restore the earlier results.
 #   preview a branch               From any branch of the repo (e.g. a PR's), on a list of
 #                                  experiments, one job each. Like an update for a published
 #                                  experiment, a plain run otherwise. Never publishes.
@@ -294,7 +294,7 @@ jobs:
           source gadi.sh
           deadline=$((SECONDS + 300 * 60))
           while true; do
-            s=$(gadi status) || s="(could not reach Gadi; trying again)"; echo "$(date -u +%H:%MZ) $s"
+            s=$(gadi status) || s="(could not query PBS over SSH; trying again)"; echo "$(date -u +%H:%MZ) $s"
             if [[ $s == *" state=F "* ]]; then
               [[ $s == *" exit=0" ]] || { echo "::error::PBS job failed or has no exit status: $s"; exit 1; }
               break

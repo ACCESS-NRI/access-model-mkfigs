@@ -1,20 +1,33 @@
 """Identify the runner's preview inputs and verify the publication copy."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 METADATA = ("request.json", "run.json", "changes.patch", "requested.txt", "refs", "jobid", "ci.env")
 
 
-def digest(state, output):
+def raise_error(error):
+    raise error
+
+
+def digest(state, output, publication=False):
     if output.is_symlink() or not output.is_dir():
         raise ValueError("Expected a real output directory")
     entries = []
     paths = [(name, state / name) for name in METADATA]
-    paths.extend(("output/" + path.relative_to(output).as_posix(), path)
-                 for path in sorted(output.rglob("*")))
-    for name, path in paths:
+    for root, dirs, files in os.walk(output, onerror=raise_error):
+        if publication:
+            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+            files = [f for f in files if f != ".git"]
+        for child in files + dirs:
+            path = Path(root) / child
+            paths.append(("output/" + path.relative_to(output).as_posix(), path))
+    for name, path in sorted(paths):
+        if publication and path.is_symlink():
+            entries.append((name, "link:" + os.readlink(path)))
+            continue
         if path.is_symlink():
             raise ValueError(f"Unexpected link: {name}")
         if path.is_dir() and name.startswith("output/"):
@@ -30,4 +43,4 @@ def digest(state, output):
 
 
 if __name__ == "__main__":
-    print(digest(Path(sys.argv[1]), Path(sys.argv[2])))
+    print(digest(Path(sys.argv[1]), Path(sys.argv[2]), "--publication" in sys.argv))

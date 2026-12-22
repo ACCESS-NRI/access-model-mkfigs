@@ -181,6 +181,9 @@ def test_snapshot_binds_preview_inputs(tmp_path):
     assert digest(tmp_path, output) != approved
     (tmp_path / "changes.patch").write_text("different source")
     assert digest(tmp_path, copy) != approved
+    uploaded = digest(tmp_path, copy, publication=True)
+    (copy / "mkfigs.sh").write_text("changed")
+    assert digest(tmp_path, copy, publication=True) != uploaded
     (copy / "link").symlink_to(output)
     with pytest.raises(ValueError, match="Unexpected link"):
         digest(tmp_path, copy)
@@ -196,6 +199,7 @@ cd "$STATE"
 plan="$STATE/plan.json"
 CHECKOUT=$STATE
 approved=example
+publication_digest() { echo digest; }
 FIGSHARE_TOKEN=dummy
 ENAME=A
 BASE=base
@@ -239,3 +243,12 @@ field() {
     assert (retry.returncode == 0) == (failure != "publish"), retry.stderr
     assert (tmp_path / "bundled").exists() == (failure != "publish")
     assert (tmp_path / "calls").read_text().splitlines() == ["upload", "publish"]
+
+
+def test_resume_refuses_changed_publication_copy(tmp_path):
+    script = GADI.read_text().split('CHECKOUT=$(cat "$STATE/publication-path")', 1)[1].split(
+        '\n    fi\n    cd "$CHECKOUT/$NB_DIR"', 1)[0]
+    (tmp_path / "uploaded").write_text("approved")
+    (tmp_path / "uploaded-tree").write_text("original")
+    result = shell("approved=approved\npublication_digest() { echo changed; }\n" + script, STATE=str(tmp_path))
+    assert result.returncode != 0 and "checkout changed" in result.stderr

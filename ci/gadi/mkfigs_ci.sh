@@ -135,7 +135,9 @@ prepare)
     if [ "$published" = yes ]; then
         # The datastore the published experiment used, unless a new one was given.
         if [ -z "$ESMDIR" ]; then
-            line=$(grep -E '^[[:space:]]*ESMDIR=' "$NB_DIR/mkfigs.sh" | tail -1)
+            line=$(grep -E '^[[:space:]]*ESMDIR=' "$NB_DIR/mkfigs.sh" | tail -1) || {
+                echo "No active ESMDIR in $from. Supply esm_file." >&2; exit 1;
+            }
             ESMDIR=${line#*=}; ESMDIR=${ESMDIR%%[[:space:]#]*}; ESMDIR=${ESMDIR//\"/}
             ESMDIR=${ESMDIR//\$\{ENAME\}/$ENAME}; ESMDIR=${ESMDIR//\$ENAME/$ENAME}
             [[ $ESMDIR =~ ^/(g/data|scratch)/[a-z0-9]+/[A-Za-z0-9._+/-]+\.json$ ]] \
@@ -209,7 +211,6 @@ submit)
         # One job per notebook plus a summary job that waits for all of them: wait for that.
         python3 -m mkfigs.submit | tee "$STATE/submission.log" >&2
         out=$(cat "$STATE/submission.log")
-        echo "$out" >&2
         job=$(sed -n 's/^ *-> *//p' <<< "$out" | tail -1)
     else
         echo "Running all notebooks in one job (qsub mkfigs.sh)" >&2
@@ -222,7 +223,7 @@ submit)
 
 status)
     job=$(cat "$STATE/jobid")
-    info=$(qstat -xf "$job" 2>/dev/null || true)
+    info=$(qstat -xf "$job") || { echo "PBS could not query $job" >&2; exit 1; }
     state=$(awk -F' = ' '/job_state/ {print $2}' <<< "$info")
     code=$(awk -F' = ' '/Exit_status/ {print $2}' <<< "$info")
     echo "job=$job state=${state:-unknown} exit=${code:-}"
@@ -243,6 +244,7 @@ publish)
     original=$CHECKOUT
     exec 9>"$STATE/publication.lock"
     flock -n 9 || { echo "Publication already in progress" >&2; exit 1; }
+    publication_digest() { python3 "$STATE/snapshot.py" "$STATE" "$CHECKOUT" --publication; }
     if [[ ! -f $STATE/uploaded ]]; then
         # A failed clone or private upload can be retried from a fresh copy.
         CHECKOUT=$(mktemp -d "$STATE/publication.XXXXXXXX")
@@ -263,6 +265,8 @@ publish)
     else
         CHECKOUT=$(cat "$STATE/publication-path")
         [[ $(cat "$STATE/uploaded") == "$approved" ]] || exit 1
+        current=$(publication_digest)
+        [[ $current == "$(cat "$STATE/uploaded-tree")" ]] || { echo "Publication checkout changed" >&2; exit 1; }
     fi
     cd "$CHECKOUT/$NB_DIR"
     load_python
@@ -272,6 +276,8 @@ publish)
     if [[ ! -f $STATE/uploaded ]]; then
         git check-ref-format "refs/heads/eval-$ENAME"
         FIGSHARE_TOKEN="$FIGSHARE_TOKEN" python3 -m mkfigs.pushit --ename "$ENAME"
+        # The private upload legitimately rewrites Markdown and its manifest.
+        publication_digest > "$STATE/uploaded-tree"
         echo "$approved" > "$STATE/uploaded"
     fi
     if [[ ! -s $plan ]]; then
