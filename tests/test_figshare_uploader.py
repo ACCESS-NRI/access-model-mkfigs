@@ -34,7 +34,7 @@ def test_fake_figshare_records_uploaded_part_bytes(
     payload = b"actual uploaded bytes"
 
     response = requests.post(
-        f"{FIGSHARE_BASE}/account/articles/{article_id}/files",
+        f"{FIGSHARE_BASE}/account/items/{article_id}/files",
         json={
             "name": "testfile.txt",
             "size": len(payload),
@@ -74,7 +74,7 @@ def test_fake_figshare_computes_md5_from_uploaded_bytes(fake_figshare):
     wrong_md5 = "client-supplied-md5"
 
     response = requests.post(
-        f"{FIGSHARE_BASE}/account/articles/{article_id}/files",
+        f"{FIGSHARE_BASE}/account/items/{article_id}/files",
         json={
             "name": "testfile.txt",
             "size": len(payload),
@@ -396,7 +396,7 @@ def test_reconcile_remote_file_resumes_matching_incomplete_file(
     file_md5 = hashlib.md5(content).hexdigest()
     result = up._reconcile_remote_file(article_id, "SST_01.png", file_md5)
 
-    expected_url = f"{FIGSHARE_BASE}/account/articles/{article_id}/files/{file_id}/upload"
+    expected_url = f"{FIGSHARE_BASE}/account/items/{article_id}/files/{file_id}/upload"
 
     assert result == (
         "resume",

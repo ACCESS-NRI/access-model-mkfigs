@@ -22,7 +22,10 @@ rcParams["figure.dpi"] = dpi
 # Figshare helpers
 # ---------------------------------------------------------------------------
 
-FIGSHARE_BASE_URL = "https://api.figshare.com/v2/{endpoint}"
+FIGSHARE_BASE_URL = "https://api.figshare.com/v3/{endpoint}"
+
+# Figshare's numeric id for the "figure" item type (GET /v3/item_types).
+FIGSHARE_ITEM_TYPE_FIGURE = 1
 
 
 # ---------------------------------------------------------------------------
@@ -209,8 +212,8 @@ class FigshareUploader:
     def _search_articles_by_title(self, title):
         """Find private articles matching *title* via Figshare's search endpoint.
 
-        POST /account/articles/search avoids the pagination trap of a plain
-        GET account/articles (which defaults to page_size=10, most-recent-
+        POST /account/items/search avoids the pagination trap of a plain
+        GET account/items (which defaults to page_size=10, most-recent-
         first — silently missing older articles once 10+ newer ones exist
         in the account). Figshare's search may not be a strict equality
         match, so callers must still filter results by exact title.
@@ -218,25 +221,25 @@ class FigshareUploader:
         Returns None if the search call itself fails, so the caller can
         fall back to exhaustive pagination.
         """
-        url = FIGSHARE_BASE_URL.format(endpoint="account/articles/search")
+        url = FIGSHARE_BASE_URL.format(endpoint="account/items/search")
         try:
             return _figshare_request(
                 "POST", url, self.token, data={"search_for": f":title: {title}"}
             )
         except Exception as exc:
-            print(f"[figshare]   WARNING: articles/search failed ({exc}), "
+            print(f"[figshare]   WARNING: items/search failed ({exc}), "
                   f"falling back to full pagination")
             return None
 
     def _list_all_articles_paginated(self, page_size=100):
-        """Exhaustively page through GET account/articles.
+        """Exhaustively page through GET account/items.
 
         Fallback for when the search endpoint is unavailable or unreliable.
         Loops until a page comes back with fewer than page_size results,
         rather than trusting page 1 alone (which is all the previous
         unpaginated call ever looked at).
         """
-        base_url = FIGSHARE_BASE_URL.format(endpoint="account/articles")
+        base_url = FIGSHARE_BASE_URL.format(endpoint="account/items")
         all_articles = []
         page = 1
         while True:
@@ -287,19 +290,21 @@ class FigshareUploader:
             return article_id
 
         # Create a new private article
-        url = FIGSHARE_BASE_URL.format(endpoint="account/articles")
+        url = FIGSHARE_BASE_URL.format(endpoint="account/items")
         data = {
-            "title": self.article_title,
-            "description": (
-                f"Evaluation figures from {self.model_name} experiment {self.experiment}. "
-                "Generated automatically by mkfigs.sh / mkfigs_configdoc.py – "
-                f"{self.repo_url}"
-            ),
-            "keywords": [self.model_name, self.experiment],
-            "defined_type": "figure",
+            "item_type_id": FIGSHARE_ITEM_TYPE_FIGURE,
+            "fields": {
+                "title": self.article_title,
+                "description": (
+                    f"Evaluation figures from {self.model_name} experiment {self.experiment}. "
+                    "Generated automatically by mkfigs.sh / mkfigs_configdoc.py – "
+                    f"{self.repo_url}"
+                ),
+                "keywords": [self.model_name, self.experiment],
+            },
         }
         response = _figshare_request("POST", url, self.token, data=data)
-        # POST /account/articles returns {"location": "https://.../articles/<id>"}
+        # POST /account/items returns {"location": "https://.../items/<id>"}
         article_id = int(response["location"].split("/")[-1])
         print(f"[figshare] Created new article {article_id}: {self.article_title}")
         self._manifest[key] = article_id
@@ -329,7 +334,7 @@ class FigshareUploader:
         page = 1
         while True:
             url = FIGSHARE_BASE_URL.format(
-                endpoint=f"account/articles/{article_id}/files"
+                endpoint=f"account/items/{article_id}/files"
                          f"?page={page}&page_size={page_size}"
             )
             batch = _figshare_request("GET", url, self.token)
@@ -392,7 +397,7 @@ class FigshareUploader:
     def _delete_remote_file(self, article_id, file_id):
         """Delete a stale/mismatched/incomplete remote file entry."""
         url = FIGSHARE_BASE_URL.format(
-            endpoint=f"account/articles/{article_id}/files/{file_id}"
+            endpoint=f"account/items/{article_id}/files/{file_id}"
         )
         _figshare_request("DELETE", url, self.token)
         print(f"[figshare]   Deleted stale remote file (id {file_id})")
@@ -435,7 +440,7 @@ class FigshareUploader:
         supplied_md5 = existing.get("supplied_md5")
         if supplied_md5 == file_md5:
             file_url = FIGSHARE_BASE_URL.format(
-                endpoint=f"account/articles/{article_id}/files/{file_id}"
+                endpoint=f"account/items/{article_id}/files/{file_id}"
             )
             file_info = _figshare_request("GET", file_url, self.token)
             upload_url = file_info.get("upload_url")
@@ -592,11 +597,11 @@ class FigshareUploader:
             else:  # "fresh"
                 # Step 1 – initiate upload
                 url = FIGSHARE_BASE_URL.format(
-                    endpoint=f"account/articles/{article_id}/files"
+                    endpoint=f"account/items/{article_id}/files"
                 )
                 data = {"name": fname, "size": file_size, "md5": file_md5}
                 resp = _figshare_request("POST", url, self.token, data=data)
-                file_url = resp["location"]  # e.g. .../articles/<id>/files/<file_id>
+                file_url = resp["location"]  # e.g. .../items/<id>/files/<file_id>
                 file_id = int(file_url.split("/")[-1])
 
                 # Step 2 – get upload token + parts info
@@ -638,7 +643,7 @@ class FigshareUploader:
 
             # Step 4 – complete upload
             complete_url = FIGSHARE_BASE_URL.format(
-                endpoint=f"account/articles/{article_id}/files/{file_id}"
+                endpoint=f"account/items/{article_id}/files/{file_id}"
             )
             _figshare_request("POST", complete_url, self.token)
             print(f"[figshare] Completed upload of {fname}")

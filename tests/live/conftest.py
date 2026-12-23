@@ -124,7 +124,7 @@ def create_private_article(live_token):
     for article_id in created:
         try:
             response = requests.delete(
-                f"https://api.figshare.com/v2/account/articles/{article_id}",
+                f"https://api.figshare.com/v3/account/items/{article_id}",
                 headers={"Authorization": f"token {live_token}"},
                 timeout=(10, 30),
             )
