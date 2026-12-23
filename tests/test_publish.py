@@ -22,8 +22,8 @@ ENAME = "test_experiment_01"
 
 
 class PublishableFakeFigshare(FakeFigshareServer):
-    """FakeFigshareServer plus GET /account/articles/<id>, POST .../publish and the public
-    GET /articles/<id>/files (the files as they were at the last publish)."""
+    """FakeFigshareServer plus GET /account/items/<id>, POST .../publish and the public
+    GET /items/<id>/files (the files as they were at the last publish)."""
 
     def __init__(self):
         super().__init__()
@@ -37,31 +37,31 @@ class PublishableFakeFigshare(FakeFigshareServer):
         ]
 
     def _public_files(self, request):
-        aid = int(re.search(r"/articles/(\d+)/files", request.url).group(1))
+        aid = int(re.search(r"/items/(\d+)/files", request.url).group(1))
         if aid not in self.public_files:
             return (404, {}, json.dumps({"message": "not found"}))
         page = int(re.search(r"page=(\d+)", request.url).group(1)) if "page=" in request.url else 1
         return (200, {}, json.dumps(self.public_files[aid] if page == 1 else []))
 
     def _article_item(self, request):
-        aid = int(re.search(r"articles/(\d+)$", request.url).group(1))
+        aid = int(re.search(r"items/(\d+)$", request.url).group(1))
         status = "public" if aid in self.published_ids or self._articles[aid].get("public") else "draft"
         return (200, {}, json.dumps({"id": aid, "title": self._articles[aid]["title"], "status": status}))
 
     def _publish(self, request):
-        aid = int(re.search(r"articles/(\d+)/publish$", request.url).group(1))
+        aid = int(re.search(r"items/(\d+)/publish$", request.url).group(1))
         self.published_ids.append(aid)
         self.snapshot(aid)
-        return (201, {}, json.dumps({"location": f"{FIGSHARE_BASE}/articles/{aid}"}))
+        return (201, {}, json.dumps({"location": f"{FIGSHARE_BASE}/items/{aid}"}))
 
     def register(self, mock):
         super().register(mock)
         base = re.escape(FIGSHARE_BASE)
-        mock.add_callback(responses.GET, re.compile(f"{base}/account/articles/(\\d+)$"),
+        mock.add_callback(responses.GET, re.compile(f"{base}/account/items/(\\d+)$"),
                           callback=self._article_item, content_type="application/json")
-        mock.add_callback(responses.POST, re.compile(f"{base}/account/articles/(\\d+)/publish$"),
+        mock.add_callback(responses.POST, re.compile(f"{base}/account/items/(\\d+)/publish$"),
                           callback=self._publish, content_type="application/json")
-        mock.add_callback(responses.GET, re.compile(f"{base}/articles/(\\d+)/files"),
+        mock.add_callback(responses.GET, re.compile(f"{base}/items/(\\d+)/files"),
                           callback=self._public_files, content_type="application/json")
 
 

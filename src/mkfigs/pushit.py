@@ -1095,7 +1095,7 @@ def _public_files(token: str, article_id: int, page_size: int = 100) -> list[dic
     files: list[dict] = []
     page = 1
     while True:
-        url = FIGSHARE_BASE_URL.format(endpoint=f"articles/{article_id}/files?page={page}&page_size={page_size}")
+        url = FIGSHARE_BASE_URL.format(endpoint=f"items/{article_id}/files?page={page}&page_size={page_size}")
         try:
             batch = _figshare_request("GET", url, token)
         except Exception:   # never published, or not visible yet
@@ -1137,7 +1137,7 @@ def publish_mode(ename: str, git_plan: Path | None = None, wait_minutes: float =
     mdfol = HERE / f"mkfigs_output_{ename}" / "mkmd"
     uploader = FigshareUploader(token, ename, str(mdfol))
     article_id = _find_article_id(uploader)
-    article_url = FIGSHARE_BASE_URL.format(endpoint=f"account/articles/{article_id}")
+    article_url = FIGSHARE_BASE_URL.format(endpoint=f"account/items/{article_id}")
     status = _figshare_request("GET", article_url, token).get("status")
 
     if status == "public" and not _unpublished_changes(uploader, token, article_id):
