@@ -90,6 +90,24 @@ export PYTHONPATH="$(git rev-parse --show-toplevel)/external/access-model-mkfigs
    qsub mkfigs.sh              # submit from this directory: mkfigs.sh finds the repo root from here
    ```
 
+   Or, to finish sooner, run each notebook as its own PBS job (same `#PBS` settings from `mkfigs.sh`,
+   about the same SU cost; the run takes as long as the slowest notebook instead of all of them added up):
+
+   ```bash
+   python3 -m mkfigs.submit --dry-run   # print the qsub commands
+   python3 -m mkfigs.submit             # every notebook in the array (or name some: ... submit SST MLD)
+   ```
+
+   This needs the login-node environment below and a `mkfigs.sh` that keeps a notebook list passed in
+   with `qsub -v`, i.e. `MKFIGS_NOTEBOOKS="${MKFIGS_NOTEBOOKS:-...}"`. A small summary job runs after the
+   others and writes the usual summary and `mkfigs_errors.log`; read `mk_summary.o*` instead of `mkfigs.sh.o*`.
+
+   Submit again for the same experiment from this directory once the summary finishes. The notebooks
+   and summary share `mkfigs_output_<ENAME>/`, so keep direct `qsub mkfigs.sh` runs separate as well.
+   The summary removes the lock automatically. If an interrupted submission or a cancelled
+   summary leaves the lock behind, confirm that all jobs from that submission have stopped,
+   then remove the empty directory with `rmdir mkfigs_output_<ENAME>/.mkfigs-submit.lock` and retry.
+
    **The job exits 0 even if some notebooks failed**, so read the results. The log files are in
    `mkfigs_output_<ENAME>/mkmd/` (not next to the notebooks):
 
@@ -194,7 +212,7 @@ missing from this render, which usually means `mkfigs.restore` was skipped.
 
 | Command | Purpose |
 |---|---|
-| `mkfigs.run --ename E --esmdir D --wfolder W [--notebooks-subdir DIR]` | Run the notebooks. Called by `mkfigs.sh`; you rarely run it directly. The notebook list comes from the `MKFIGS_NOTEBOOKS` variable that `mkfigs.sh` sets. |
+| `mkfigs.run --ename E --esmdir D --wfolder W [--notebooks-subdir DIR]` | Run the notebooks. Called by `mkfigs.sh`; you rarely run it directly. The notebook list comes from the `MKFIGS_NOTEBOOKS` variable that `mkfigs.sh` sets, and optional extra notebook parameters from `MKFIGS_PARAMETERS` (see below). |
 | `mkfigs.pushit` | Upload results to Figshare and update the docs site. |
 | `mkfigs.pushit --dry-run` | Show what would happen without changing anything. |
 | `mkfigs.pushit --skip-figshare` | Update the docs site only, no upload. |
@@ -203,7 +221,6 @@ missing from this render, which usually means `mkfigs.restore` was skipped.
 | `mkfigs.pushit --publish [--publish-wait-minutes N]` | Integrity check, then **publish** the Figshare article (cannot be undone; an already-public article is left alone), wait up to N minutes (default 10) for the links to go public, then `--check-figshare-upload`. |
 | `--git-plan FILE` (with `--check-figshare-upload` or `--publish`) | Also write the branch, commit message, tag and files to `FILE` as JSON, for scripts. |
 | `mkfigs.set_experiment --ename E --esmdir D [--notebooks NB ...] [--parameters NAME=VALUE ...]` | Point `mkfigs.sh` at one experiment: comments out the active `ENAME=`/`ESMDIR=` lines and adds the new pair, optionally replaces the notebook `array` and sets extra papermill parameters (`MKFIGS_PARAMETERS`), and adds the datastore's project to `#PBS -l storage=`. Used by the CI workflow. |
-| `export MKFIGS_PARAMETERS="NYEARS=5 ..."` (in `mkfigs.sh`) | Extra papermill parameters for every notebook in the run, as space-separated `NAME=VALUE` pairs. Numbers and `True`/`False` arrive as numbers and booleans. A notebook without that parameter just gets a papermill warning; `esm_file`, `papermill`, `cwd` and `nbname` are set by mkfigs and cannot be overridden. |
 | `mkfigs.restore [--force]` | Download previously published notebooks so you can add to an experiment. `--force` downloads again even if present. |
 | `--ename E` (`pushit`, `restore`) | Use a different experiment name from the one in `mkfigs.sh`. |
 
@@ -252,6 +269,25 @@ import mkfigs_bootstrap
 from mkfigs import MkmdWriter
 mkmd = MkmdWriter(esm_file, nbname, str(cwd), pm=papermill)
 ```
+
+### Setting other parameters from `mkfigs.sh`
+
+To run notebooks with values other than the defaults in their `parameters` cell (for example a
+shorter averaging window for one experiment), set `MKFIGS_PARAMETERS` in `mkfigs.sh`:
+
+```bash
+export MKFIGS_PARAMETERS="NYEARS=2"                              # one parameter
+export MKFIGS_PARAMETERS="NYEARS=2 averaging_period=[1908,1909]" # several, space-separated
+```
+
+Each `NAME=VALUE` is passed to every notebook in the run; the value is read as YAML, so `2` is a
+number and `[1908,1909]` a list (no spaces inside a value, or quote it). Only variables a notebook
+sets in its `parameters` cell are replaced (papermill warns about the others), so put any parameter
+you want to vary there, not in a later cell. `esm_file`, `papermill`, `cwd` and `nbname` are set by
+mkfigs and can't be overridden. `mkfigs.run` checks the list before running anything and logs it.
+
+The landing page shows the parameters each notebook was run with, in a **Parameters** column that
+appears only when some notebook was run with any. The run log and the summary list them too.
 
 Then, to add a figure or table to the docs page:
 
@@ -313,6 +349,32 @@ these `export` lines from `mkfigs.sh` on the login node, so there is nothing ext
 `pushit` regenerates the top of `documentation/docs/pages/index.md` (heading, repo link, authors) on
 every run. To keep hand-written text there, such as a list of tracking issues, wrap it in
 `<!-- preamble-extra -->` ... `<!-- /preamble-extra -->` above the `<!-- experiments -->` anchor.
+
+### Notebooks from another repo (git submodule)
+
+A paper repo can also run another repo's notebooks against its own experiment, e.g.
+`access-cm3-paper-1` runs `access-om3-paper-1`'s ocean notebooks, included as a git submodule at
+`external/access-om3-paper-1`. In `mkfigs.sh`, next to the usual `array`:
+
+```bash
+om3_dir=external/access-om3-paper-1/notebooks   # from the repo root
+om3_array=(
+    SST
+)
+printf -v _all_notebooks '%s:' "${array[@]}" "${om3_array[@]/#/${om3_dir}/}"
+MKFIGS_NOTEBOOKS="${MKFIGS_NOTEBOOKS:-${_all_notebooks%:}}"
+```
+
+Any `<name>_array` with a matching `<name>_dir` works. Clone with `--recurse-submodules` (the
+submodule's own `external/access-model-mkfigs` is needed by its notebooks). Then:
+
+- each such notebook runs from its own directory (so it imports the helpers next to it) and its outputs go to the
+  usual `mkfigs_output_<ENAME>/` under its name, so names must be unique across all the arrays;
+- `pushit` never writes into the submodule: the notebook as run (outputs stripped) goes to
+  `<mkfigs.sh dir>/<repo>/<name>.ipynb`, e.g. `notebooks/polished-python/access-om3-paper-1/SST.ipynb`, and is in the
+  printed `git add` for the `eval-<ENAME>` commit;
+- the landing page gets a **Source** column: the upstream notebook at the commit that ran, and the as-run copy. Repos
+  without such notebooks (e.g. `access-om3-paper-1` itself) get exactly the same page as before.
 
 ## Testing
 

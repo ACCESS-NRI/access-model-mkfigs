@@ -1,7 +1,7 @@
 """Shared fixtures for the mkfigs test suite.
 
 The centrepiece is FakeFigshareServer: a small in-memory stand-in for the
-Figshare v2 API surface that mkfigs.configdoc.FigshareUploader actually
+Figshare v3 API surface that mkfigs.configdoc.FigshareUploader actually
 calls (article search/list/create, file init/parts/complete/delete). It is
 registered with the `responses` library so every `requests.request(...)`
 and `requests.put(...)` call made by the code under test is intercepted --
@@ -27,11 +27,11 @@ import pytest
 import responses
 
 
-FIGSHARE_BASE = "https://api.figshare.com/v2"
+FIGSHARE_BASE = "https://api.figshare.com/v3"
 
 
 class FakeFigshareServer:
-    """In-memory double for the handful of Figshare v2 endpoints mkfigs uses.
+    """In-memory double for the handful of Figshare v3 endpoints mkfigs uses.
 
     Deliberately does NOT implement a publish endpoint -- there is no
     legitimate reason for anything in this test suite to publish an
@@ -70,7 +70,7 @@ class FakeFigshareServer:
         if f["status"] == "available":
             d["download_url"] = f"https://ndownloader.figshare.com/files/{fid}"
         else:
-            d["upload_url"] = f"{FIGSHARE_BASE}/account/articles/{f['article_id']}/files/{fid}/upload"
+            d["upload_url"] = f"{FIGSHARE_BASE}/account/items/{f['article_id']}/files/{fid}/upload"
         return d
 
     # -- test-setup helpers (used directly by tests, not via HTTP) -------
@@ -153,12 +153,15 @@ class FakeFigshareServer:
     def _articles_collection(self, request):
         if request.method == "POST":
             data = json.loads(request.body or "{}")
+            # v3 wants the type id at top level and all metadata in "fields".
+            if set(data) != {"item_type_id", "fields"} or "title" not in data["fields"]:
+                return (400, {}, json.dumps({"error": "not a v3 item body"}))
             aid = self._next_article_id
             self._next_article_id += 1
-            self._articles[aid] = {"title": data["title"]}
+            self._articles[aid] = {"title": data["fields"]["title"]}
             self._article_files[aid] = []
             self.created_article_ids.append(aid)
-            loc = f"{FIGSHARE_BASE}/account/articles/{aid}"
+            loc = f"{FIGSHARE_BASE}/account/items/{aid}"
             return (201, {}, json.dumps({"location": loc}))
 
         # GET, paginated article listing
@@ -203,7 +206,7 @@ class FakeFigshareServer:
                 "computed_md5": "",
             }
             self._article_files.setdefault(article_id, []).append(fid)
-            loc = f"{FIGSHARE_BASE}/account/articles/{article_id}/files/{fid}"
+            loc = f"{FIGSHARE_BASE}/account/items/{article_id}/files/{fid}"
             return (201, {}, json.dumps({"location": loc}))
 
         # GET, paginated file listing
@@ -322,50 +325,50 @@ class FakeFigshareServer:
         # Registration captures this bound callback. Tests must change
         # article_search_override, not monkeypatch _articles_search later.
         mock.add_callback(
-            responses.POST, re.compile(f"{base}/account/articles/search"),
+            responses.POST, re.compile(f"{base}/account/items/search"),
             callback=self._articles_search, content_type="application/json",
         )
         mock.add_callback(
-            responses.GET, re.compile(f"{base}/account/articles(\\?.*)?$"),
+            responses.GET, re.compile(f"{base}/account/items(\\?.*)?$"),
             callback=self._articles_collection, content_type="application/json",
         )
         mock.add_callback(
-            responses.POST, re.compile(f"{base}/account/articles$"),
+            responses.POST, re.compile(f"{base}/account/items$"),
             callback=self._articles_collection, content_type="application/json",
         )
         mock.add_callback(
             responses.GET,
-            re.compile(f"{base}/account/articles/(\\d+)/files(\\?.*)?$"),
-            callback=lambda r: self._article_files_collection(r, re.search(r"articles/(\d+)/files", r.url).group(1)),
+            re.compile(f"{base}/account/items/(\\d+)/files(\\?.*)?$"),
+            callback=lambda r: self._article_files_collection(r, re.search(r"items/(\d+)/files", r.url).group(1)),
             content_type="application/json",
         )
         mock.add_callback(
             responses.POST,
-            re.compile(f"{base}/account/articles/(\\d+)/files$"),
-            callback=lambda r: self._article_files_collection(r, re.search(r"articles/(\d+)/files", r.url).group(1)),
+            re.compile(f"{base}/account/items/(\\d+)/files$"),
+            callback=lambda r: self._article_files_collection(r, re.search(r"items/(\d+)/files", r.url).group(1)),
             content_type="application/json",
         )
         mock.add_callback(
             responses.GET,
-            re.compile(f"{base}/account/articles/(\\d+)/files/(\\d+)/upload$"),
+            re.compile(f"{base}/account/items/(\\d+)/files/(\\d+)/upload$"),
             callback=lambda r: self._file_upload_parts(
-                r, *re.search(r"articles/(\d+)/files/(\d+)/upload", r.url).groups()
+                r, *re.search(r"items/(\d+)/files/(\d+)/upload", r.url).groups()
             ),
             content_type="application/json",
         )
         mock.add_callback(
             responses.PUT,
-            re.compile(f"{base}/account/articles/(\\d+)/files/(\\d+)/upload/(\\d+)$"),
+            re.compile(f"{base}/account/items/(\\d+)/files/(\\d+)/upload/(\\d+)$"),
             callback=lambda r: self._file_upload_part(
-                r, *re.search(r"articles/(\d+)/files/(\d+)/upload/(\d+)", r.url).groups()
+                r, *re.search(r"items/(\d+)/files/(\d+)/upload/(\d+)", r.url).groups()
             ),
         )
         for method in (responses.GET, responses.POST, responses.DELETE):
             mock.add_callback(
                 method,
-                re.compile(f"{base}/account/articles/(\\d+)/files/(\\d+)$"),
+                re.compile(f"{base}/account/items/(\\d+)/files/(\\d+)$"),
                 callback=lambda r: self._file_item(
-                    r, *re.search(r"articles/(\d+)/files/(\d+)$", r.url).groups()
+                    r, *re.search(r"items/(\d+)/files/(\d+)$", r.url).groups()
                 ),
                 content_type="application/json",
             )

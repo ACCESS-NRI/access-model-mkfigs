@@ -26,12 +26,15 @@ import argparse
 import re
 import sys
 
+from ._parameters import parse_parameters
 from ._paths import find_notebooks_dir
 
 # Kept in step with the checks in .github/workflows/mkfigs.yml.
 ENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 ESMDIR_RE = re.compile(r"^/(g/data|scratch)/[a-z0-9]+/[A-Za-z0-9._+/-]+\.json$")
 NOTEBOOK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Stricter than parse_parameters: these are written into mkfigs.sh, which bash runs, so no shell characters.
+PARAMETER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9._:/+-]+$")
 
 _ACTIVE_VAR_RE = re.compile(r"^\s*(ENAME|ESMDIR)=")   # what pushit.parse_mkfigs_sh reads
 _ACTIVE_PARAMS_RE = re.compile(r"^\s*(export\s+)?MKFIGS_PARAMETERS=")
@@ -65,8 +68,11 @@ def set_experiment(text: str, ename: str, esmdir: str, notebooks: list[str] | No
     *parameters*, NAME=VALUE strings, if given; None leaves them as they are)."""
     validate(ename, esmdir, notebooks)
     if parameters is not None:
-        from .run import parse_parameters
-        parse_parameters(" ".join(parameters))   # raises ValueError if any is bad
+        for param in parameters:
+            if not PARAMETER_RE.fullmatch(param):
+                raise ValueError(f"bad parameter {param!r}: expected NAME=VALUE "
+                                 "(value: letters, digits and . _ : / + -)")
+        parse_parameters(" ".join(parameters))   # raises ValueError if reserved or given twice
     lines = text.splitlines(keepends=True)
 
     last = None

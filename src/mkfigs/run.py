@@ -5,7 +5,8 @@
 mkfigs-run – run evaluation notebooks via papermill.
 
 Called by mkfigs.sh after modules are loaded.  Receives ENAME, ESMDIR, and
-WFOLDER as command-line arguments.
+WFOLDER as command-line arguments. Optional extra notebook parameters come from
+the MKFIGS_PARAMETERS variable (see _parameters.py).
 
 Usage (via mkfigs.sh):
     qsub mkfigs.sh
@@ -26,7 +27,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from . import get_mkfigs_version
+from ._parameters import format_parameters, parse_parameters
+from ._paths import SUBMISSION_LOCK
+from ._sources import check_unique_stems, is_external, notebook_path, notebook_stem, write_source
 
 
 def _extract_notebook_error(rendered_path: Path) -> str | None:
@@ -114,41 +120,20 @@ def setup_logging(log_file: Path) -> logging.Logger:
     return logging.getLogger(__name__)
 
 
-# Set by mkfigs itself for every notebook: not overridable through MKFIGS_PARAMETERS.
-RESERVED_PARAMETERS = ("esm_file", "papermill", "cwd", "nbname")
-_PARAM_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_PARAM_VALUE_RE = re.compile(r"^[A-Za-z0-9._:/+-]+$")
-
-
-def parse_parameters(text: str) -> list[tuple[str, str]]:
-    """Extra papermill parameters from MKFIGS_PARAMETERS: space-separated NAME=VALUE pairs.
-
-    e.g. "NYEARS=5 start_year=1990". Every notebook in the run gets them; one that has no such
-    parameter just gets a papermill warning. Values are passed with papermill's -p, which turns
-    numbers and True/False into ints, floats and booleans.
-    """
-    params: list[tuple[str, str]] = []
-    for item in text.split():
-        name, sep, value = item.partition("=")
-        if not sep or not _PARAM_NAME_RE.match(name) or not _PARAM_VALUE_RE.match(value):
-            raise ValueError(f"bad parameter {item!r}: expected NAME=VALUE "
-                             "(value: letters, digits and . _ : / + -)")
-        if name in RESERVED_PARAMETERS:
-            raise ValueError(f"parameter {name!r} is set by mkfigs and cannot be changed")
-        if any(name == n for n, _ in params):
-            raise ValueError(f"parameter {name!r} is given twice")
-        params.append((name, value))
-    return params
-
-
-def run_notebook(nb: str, esmdir: str, ofol: Path, notebooks_dir: Path) -> bool:
+def run_notebook(
+    nb: str, esmdir: str, ofol: Path, notebooks_dir: Path, repo_root: Path | None = None,
+    parameters: dict | None = None,
+) -> bool:
     """Strip outputs, run via papermill, convert to markdown. Returns True on success.
 
-    Extra papermill parameters come from MKFIGS_PARAMETERS (see parse_parameters).
+    *nb* is an mkfigs.sh entry: a notebook name in *notebooks_dir*, or a path from
+    *repo_root* such as external/access-om3-paper-1/notebooks/SST (see _sources.py).
+    The notebook runs from its own directory (so it can import the helpers next to
+    it) and its outputs are named after its stem. *parameters* (from
+    MKFIGS_PARAMETERS) are passed to papermill after mkfigs' own four.
     """
-    extra = [a for name, value in parse_parameters(os.environ.get("MKFIGS_PARAMETERS", ""))
-             for a in ("-p", name, value)]
-    nb_path = notebooks_dir / f"{nb}.ipynb"
+    nb_path = notebook_path(nb, notebooks_dir, repo_root or notebooks_dir.parent)
+    nb = notebook_stem(nb)
     fixed_path = _fix_kernel(nb_path)
 
     try:
@@ -160,9 +145,10 @@ def run_notebook(nb: str, esmdir: str, ofol: Path, notebooks_dir: Path) -> bool:
                 "-p", "papermill", "True",
                 "-p", "cwd", str(ofol) + "/",
                 "-p", "nbname", f"{nb}.ipynb",
-                *extra,
+                # YAML keeps each value's type (an int stays an int, a list a list)
+                *(["-y", yaml.safe_dump(parameters)] if parameters else []),
             ],
-            cwd=str(notebooks_dir),
+            cwd=str(nb_path.parent),
         )
     finally:
         fixed_path.unlink(missing_ok=True)
@@ -198,36 +184,77 @@ def main() -> None:
     log.info("Output dir            : %s", ofol)
     log.info("Log file              : %s", mdfol / "mkfigs_run.log")
     log.info("access-model-mkfigs   : %s", mkfigs_ver)
-
     try:
         parameters = parse_parameters(os.environ.get("MKFIGS_PARAMETERS", ""))
     except ValueError as exc:
-        log.error("MKFIGS_PARAMETERS: %s", exc)
+        log.error("%s", exc)
         sys.exit(1)
-    if parameters:
-        log.info("Parameters            : %s", " ".join(f"{n}={v}" for n, v in parameters))
+    log.info("Notebook parameters   : %s", format_parameters(parameters) or "(none: notebook defaults)")
 
     notebooks_env = os.environ.get("MKFIGS_NOTEBOOKS", "")
     if not notebooks_env:
         log.error("MKFIGS_NOTEBOOKS env var not set — run via mkfigs.sh")
         sys.exit(1)
-    notebooks = [n for n in notebooks_env.split(":") if n]
+    entries = [n for n in notebooks_env.split(":") if n]
+    try:
+        check_unique_stems(entries)
+    except ValueError as exc:
+        log.error("%s", exc)
+        sys.exit(1)
+    repo_root = Path(args.wfolder)
+    # Outputs, status files and the report all use the notebook's stem.
+    notebooks = [notebook_stem(e) for e in entries]
 
-    succeeded: list[str] = []
-    failed:    list[str] = []
+    # mkfigs.submit runs each notebook in its own job (MKFIGS_SKIP_REPORT=1) and then a
+    # summary job (MKFIGS_REPORT_ONLY=1) that reports on all of them, using the status
+    # files each job leaves in mkmd/status/.
+    if os.environ.get("MKFIGS_REPORT_ONLY") != "1":
+        log.info("")
+        log.info("Running %d notebooks ...", len(notebooks))
+        log.info("")
+        for entry, nb in zip(entries, notebooks):
+            log.info("START  %s", entry)
+            if is_external(entry):  # record where it came from, for the landing page
+                write_source(mdfol, entry, notebook_path(entry, notebooks_dir, repo_root))
+            else:
+                (mdfol / "sources" / f"{nb}.json").unlink(missing_ok=True)
+            # (only passed when set, so the call is unchanged for runs without them)
+            ok = run_notebook(entry, esmdir, ofol, notebooks_dir, repo_root,
+                              **({"parameters": parameters} if parameters else {}))
+            _write_status(mdfol, nb, ok)
+            if ok:
+                log.info("OK     %s", nb)
+            else:
+                log.error("FAILED %s", nb)
 
-    log.info("")
-    log.info("Running %d notebooks ...", len(notebooks))
-    log.info("")
-    for nb in notebooks:
-        log.info("START  %s", nb)
-        ok = run_notebook(nb, esmdir, ofol, notebooks_dir)
-        if ok:
-            succeeded.append(nb)
-            log.info("OK     %s", nb)
-        else:
-            failed.append(nb)
-            log.error("FAILED %s", nb)
+    if os.environ.get("MKFIGS_SKIP_REPORT") == "1":
+        return
+    _report(notebooks, ofol, mdfol, log)
+    _print_next_steps(Path(args.wfolder), notebooks_dir)
+    if os.environ.get("MKFIGS_REPORT_ONLY") == "1" and os.environ.get("MKFIGS_RELEASE_SUBMISSION_LOCK") == "1":
+        (ofol / SUBMISSION_LOCK).rmdir()
+
+
+def _write_status(mdfol: Path, nb: str, ok: bool) -> None:
+    """Record one notebook's result as mkmd/status/<nb>.txt ("OK" or "FAILED")."""
+    status_dir = mdfol / "status"
+    status_dir.mkdir(parents=True, exist_ok=True)
+    (status_dir / f"{nb}.txt").write_text("OK\n" if ok else "FAILED\n")
+
+
+def _read_status(mdfol: Path, nb: str) -> str:
+    """Return "OK", "FAILED", or "NOT RUN" (no status file, e.g. its job was killed)."""
+    try:
+        return (mdfol / "status" / f"{nb}.txt").read_text().strip() or "NOT RUN"
+    except FileNotFoundError:
+        return "NOT RUN"
+
+
+def _report(notebooks: list[str], ofol: Path, mdfol: Path, log: logging.Logger) -> None:
+    """Log which notebooks succeeded or failed and write mkfigs_errors.log for the failures."""
+    status = {nb: _read_status(mdfol, nb) for nb in notebooks}
+    succeeded = [nb for nb in notebooks if status[nb] == "OK"]
+    failed    = [nb for nb in notebooks if status[nb] != "OK"]
 
     log.info("")
     log.info("=" * 56)
@@ -248,12 +275,13 @@ def main() -> None:
                 ef.write(f"{'=' * 56}\n")
                 ef.write(f"FAILED: {nb}\n")
                 ef.write(f"{'=' * 56}\n")
+                if status[nb] == "NOT RUN":
+                    ef.write("(no result recorded: the notebook's job did not finish, e.g. walltime or memory)\n\n")
+                    continue
                 error = _extract_notebook_error(rendered)
                 ef.write(error + "\n" if error else "(no error output found in rendered notebook)\n")
                 ef.write("\n")
         log.error("Error details: %s", errors_log)
-
-    _print_next_steps(Path(args.wfolder), notebooks_dir)
 
 def _print_next_steps(wfolder: Path, notebooks_dir: Path) -> None:
     """Print the login-node commands to run after the batch job."""

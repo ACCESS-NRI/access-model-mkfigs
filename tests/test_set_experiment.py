@@ -141,10 +141,10 @@ def test_parameters_reach_the_notebooks(tmp_path):
     sh.write_text(set_experiment(OM3_STYLE, "run1", NEW, parameters=["NYEARS=5", "start_year=1990"])
                   .replace("export PYTHONPATH", 'echo "$MKFIGS_PARAMETERS"; exit 0\nexport PYTHONPATH'))
     out = subprocess.run(["bash", str(sh)], capture_output=True, text=True, check=True).stdout.strip()
-    assert parse_parameters(out) == [("NYEARS", "5"), ("start_year", "1990")]
+    assert parse_parameters(out) == {"NYEARS": 5, "start_year": 1990}
 
 
-@pytest.mark.parametrize("params", [["NYEARS=5;id"], ["papermill=False"], ["NYEARS"]])
+@pytest.mark.parametrize("params", [["NYEARS=5;id"], ["NYEARS=$(id)"], ["papermill=False"], ["NYEARS"]])
 def test_bad_parameters_rejected(params):
     with pytest.raises(ValueError):
         set_experiment(OM3_STYLE, "run1", NEW, parameters=params)
