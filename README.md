@@ -208,6 +208,105 @@ branch, so it prints `git switch eval-<ENAME>` and the next tag (e.g. `…2026.0
 the serial restarts at `000` in a new month). It warns if notebooks from the earlier tag are
 missing from this render, which usually means `mkfigs.restore` was skipped.
 
+## Running from GitHub Actions
+
+`.github/workflows/mkfigs.yml` is a reusable workflow that runs the workflows above from a paper repo's
+**Actions** tab, doing the Gadi steps over SSH. **How to use it** (the form, and step-by-step recipes) is in
+each paper repo's README, under "For maintainers: running the notebooks and publishing with GitHub Actions"
+([access-om3-paper-1](https://github.com/ACCESS-Community-Hub/access-om3-paper-1#for-maintainers-running-the-notebooks-and-publishing-with-github-actions),
+[access-cm3-paper-1](https://github.com/ACCESS-Community-Hub/access-cm3-paper-1#for-maintainers-running-the-notebooks-and-publishing-with-github-actions)).
+Its Gadi plumbing comes from [access-om3-live](https://github.com/chrisb13/access-om3-live): the SSH set-up
+(`ci/gadi/ssh_setup.sh`, which access-om3-live took from ACCESS-NRI/COSIMA-recipes-workflow), the secret
+names, the `qstat` wait and the `rsync` of results.
+
+| Mode | Run from | What runs | Publishes? |
+|---|---|---|---|
+| `new experiment` | default branch only | The `mkfigs.sh` array, or the listed notebooks | Yes, after a second approval |
+| `update a published experiment` | default branch only | Only the listed notebooks, on top of `eval-<ENAME>`; earlier results restored | Yes, as a new Figshare version |
+| `preview a branch` | any branch of the repo | The listed notebooks, on one or more experiments | Never |
+
+Jobs: `plan` checks the inputs; `run` (environment `mkfigs`, no Figshare token, once per experiment) runs the
+notebooks on Gadi and builds a preview on the runner (`mkfigs-preview`, `mkfigs-gallery`), attached to the run
+for 10 days; `publish` (environment `mkfigs-publish`) uploads to Figshare, runs `mkfigs.pushit --publish`,
+commits and tags on Gadi, and pushes `eval-<ENAME>` and the tag from the runner. Only manual dispatches on branches of the calling
+repository are accepted; the modes refuse the wrong kind of experiment, and an update's publish refuses if
+`eval-<ENAME>` moved meanwhile.
+
+### One-off set-up in a paper repo
+
+1. Bump `external/access-model-mkfigs` to a version with `mkfigs.set_experiment`, `mkfigs.gallery`
+   and `pushit --publish` (or, until then, run with `mkfigs_version: latest release`).
+2. Add a caller workflow, e.g. `.github/workflows/mkfigs.yml`:
+
+   ```yaml
+   name: mkfigs
+   on:
+     workflow_dispatch:
+       inputs:
+         mode: {description: "What to do", type: choice, options: [new experiment, update a published experiment, preview a branch], default: new experiment}
+         ename: {description: "Experiment name (preview: one or more)", required: true}
+         esm_file: {description: "Datastore .json on Gadi (update: blank = as published)", required: false, default: ""}
+         notebooks: {description: "Notebooks to run (needed for update and preview)", required: false, default: ""}
+         parameters: {description: "Extra papermill parameters (e.g. NYEARS=5)", type: string, default: ""}
+         pick_up_jobs: {description: "Resume the specified run", type: boolean, default: false}
+         resume_run: {description: "Original run ID-attempt, e.g. 123456-1", type: string, default: ""}
+         mkfigs_version: {description: "access-model-mkfigs to run", type: choice, options: [pinned, latest release, master], default: pinned}
+   concurrency:   # one new/update run per experiment at a time (previews are queued per experiment inside)
+     group: mkfigs-${{ inputs.mode == 'preview a branch' && github.run_id || inputs.ename }}
+   jobs:
+     mkfigs:
+       uses: ACCESS-NRI/access-model-mkfigs/.github/workflows/mkfigs.yml@<tag>
+       permissions:
+         contents: write                 # the publish job pushes eval-<ENAME> and its tag
+       with:
+         mode: ${{ inputs.mode }}
+         ename: ${{ inputs.ename }}
+         esm_file: ${{ inputs.esm_file }}
+         notebooks: ${{ inputs.notebooks }}
+         parameters: ${{ inputs.parameters }}
+         resume_run: ${{ inputs.resume_run }}
+         pick_up_jobs: ${{ inputs.pick_up_jobs }}
+         mkfigs_version: ${{ inputs.mkfigs_version }}
+         notebooks-dir: notebooks        # notebooks/polished-python for access-cm3-paper-1
+   ```
+
+3. A repo admin creates two environments under **Settings → Environments**:
+
+   | | `mkfigs` | `mkfigs-publish` |
+   |---|---|---|
+   | Required reviewers | who may start runs | 2–3 people |
+   | Prevent self-review | off | **on** |
+   | Allow administrators to bypass | either | **off** |
+   | Secrets | `GADI_USER`, `GADI_KEY` (and `GADI_KEY_PASSPHRASE` if it has one), `GADI_WORK_DIR` | the same, plus `FIGSHARE_TOKEN` |
+   | Variables | `GADI_PROJECT` (NCI project the jobs are charged to), `GADI_KNOWN_HOSTS` | `GADI_KNOWN_HOSTS` |
+
+   Set `GADI_KNOWN_HOSTS` to complete known_hosts lines for gadi.nci.org.au verified with NCI.
+   Restrict the publish environment to the default branch. GitHub requires one approval from the
+   listed reviewers. Approve previews only for code trusted to run under the Gadi account.
+   The launcher should use literal `module purge`, `module use PATH` and `module load NAME`
+   commands on separate lines. Each use/load line takes one argument.
+
+   Keep these secrets **only** in the environments, not as repository secrets: a repository secret
+   can be read by a workflow on any branch, without approval. Use an SSH key made just for this
+   workflow, so it can be revoked on its own; the Figshare articles belong to whoever owns
+   `FIGSHARE_TOKEN`. If the repo has rules protecting branches or tags, they must let GitHub
+   Actions push `eval-*` branches and their tags.
+
+Each run uses `$GADI_WORK_DIR/<owner>/<repo>/<mode>/<ENAME>/<run_id>-<attempt>/` on Gadi.
+The checkout and its sibling `checkout.ci` belong to that attempt. After a timeout, select
+`pick_up_jobs`, enter the logged key as `resume_run`, and repeat the original branch, settings
+and workflow revision. Recovery reuses the original commit and jobs. Retain the directory until
+publication or recovery finishes. Old runs can then be archived or removed by the maintainer.
+
+If Git fails after publication, re-run the failed publish job. A saved `plan.json` lets it
+finish the commit, tag or bundle without contacting Figshare again. If publication started
+but no final plan exists, retries stop. Check the article and version with the owner first.
+For a confirmed public version, use `mkfigs.pushit --check-figshare-upload` with the experiment
+and `--git-plan` in the publication checkout recorded in `checkout.ci/publication-path`.
+Verify the resulting plan before installing it as `checkout.ci/plan.json`. Only clear
+`publish-started` after confirming that publication did not occur. Git pushes are atomic
+across the branch and tag. Figshare and Git remain separate operations.
+
 ## Command reference
 
 | Command | Purpose |
