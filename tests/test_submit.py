@@ -74,6 +74,14 @@ def test_one_job_per_notebook_then_summary(submit, monkeypatch):
     ]
 
 
+def test_summary_job_does_not_use_the_mkfigs_sh_queue(submit, monkeypatch):
+    # e.g. "#PBS -q hugemem" would reject the small summary job
+    submit_mod, _ = submit
+    *notebooks, summary = _qsub_calls(submit_mod, monkeypatch, ["SST", "MLD"])
+    assert summary[summary.index("-q") + 1] == "normal"
+    assert all("-q" not in cmd for cmd in notebooks)  # these keep the header's queue
+
+
 def test_project_passed_explicitly_unless_mkfigs_sh_sets_one(submit, monkeypatch):
     # Gadi's qsub ignores $PROJECT once -v is given, so it has to be passed as -P
     submit_mod, nbdir = submit

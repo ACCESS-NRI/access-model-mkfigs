@@ -37,6 +37,8 @@ from ._sources import check_unique_stems, notebook_stem
 
 # Resources for the summary job: it only reads the per-notebook status files.
 SUMMARY_RESOURCES = "ncpus=1,mem=4GB,jobfs=1GB,walltime=00:15:00"
+# Not the mkfigs.sh queue: hugemem rejects jobs that ask for less than 192 GB.
+SUMMARY_QUEUE = "normal"
 
 
 def check_mkfigs_sh(sh: Path) -> None:
@@ -149,7 +151,7 @@ def main(argv: list[str] | None = None) -> None:
                 args.dry_run, here,
             ))
         summary = qsub(
-            [*proj, "-N", "mk_summary", "-l", SUMMARY_RESOURCES,
+            [*proj, "-N", "mk_summary", "-q", SUMMARY_QUEUE, "-l", SUMMARY_RESOURCES,
              "-W", "depend=afterany:" + ":".join(ids),
              "-v", "MKFIGS_NOTEBOOKS=" + ":".join(notebooks)
              + ",MKFIGS_REPORT_ONLY=1,MKFIGS_RELEASE_SUBMISSION_LOCK=1",
