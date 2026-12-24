@@ -923,9 +923,11 @@ def _classify_duplicates(entries: list[dict], local_md5: str):
     return (None, [], "")
 
 
-def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> None:
+def check_figshare_integrity_mode(
+    ename: str, fix_duplicates: bool = False, *, dry_run: bool = False
+) -> None:
     """--check-figshare-integrity: verify uploads are complete and
-    duplicate-free, BEFORE publishing.
+    duplicate-free, BEFORE publishing. Dry runs only report duplicates.
 
     Complements check_figshare_upload_mode rather than replacing it:
     that one only makes sense AFTER publishing, since it checks whether
@@ -1061,11 +1063,11 @@ def check_figshare_integrity_mode(ename: str, fix_duplicates: bool = False) -> N
         print(f"  {tag:12s} {fname}  ({note})")
         if action in ("delete_stubs", "delete_older_dupes"):
             for file_id in ids:
-                if fix_duplicates:
+                if fix_duplicates and not dry_run:
                     uploader._delete_remote_file(article_id, file_id)
                 else:
-                    print(f"               -> would delete id {file_id} "
-                          f"(pass --fix-duplicates to actually delete)")
+                    detail = "dry run" if dry_run else "pass --fix-duplicates to actually delete"
+                    print(f"               -> would delete id {file_id} ({detail})")
 
     problems = missing or pending or mismatch or extra or dup_report
     if problems:
@@ -1395,6 +1397,7 @@ def main() -> None:
                    help="With --check-figshare-integrity: actually delete safe-to-remove "
                         "duplicates (broken stubs, and older copies of an exact duplicate "
                         "matching the local file). Without this, reported but not deleted. "
+                        "Ignored with --dry-run. "
                         "Ambiguous duplicates are never auto-deleted regardless of this flag.")
     args = p.parse_args()
     load_model_identity_from_mkfigs_sh()
@@ -1418,7 +1421,9 @@ def main() -> None:
         return
 
     if args.check_figshare_integrity:
-        check_figshare_integrity_mode(ename, fix_duplicates=args.fix_duplicates)
+        check_figshare_integrity_mode(
+            ename, fix_duplicates=args.fix_duplicates, dry_run=args.dry_run
+        )
         return
 
     ofol  = HERE / f"mkfigs_output_{ename}"

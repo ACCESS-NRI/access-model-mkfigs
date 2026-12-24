@@ -300,6 +300,32 @@ def test_check_figshare_integrity_flags_but_does_not_autodelete_duplicates_witho
     assert stub_id in fake_figshare.deleted_file_ids
 
 
+def test_check_figshare_integrity_dry_run_does_not_delete_duplicates(
+    patch_repo_paths, fake_figshare, figshare_token, capsys
+):
+    """Dry-run reports deletable duplicates without sending a DELETE request."""
+    ename = "test_experiment_01"
+    ofol, mdfol = _seed_notebook_outputs(patch_repo_paths, ename, ["SST"])
+    uploader = pushit.FigshareUploader(figshare_token, ename, str(mdfol))
+    article_id = uploader._get_or_create_article()
+    fake_figshare.seed_file(
+        article_id, "SST_rendered.ipynb", (ofol / "SST_rendered.ipynb").read_bytes()
+    )
+    fake_figshare.seed_file(
+        article_id, "SST_01.png", (mdfol / "SST_01.png").read_bytes()
+    )
+    stub_id = fake_figshare.seed_file(article_id, "SST_01.png", b"", status="created")
+
+    with pytest.raises(SystemExit) as exc:
+        _run_pushit(["--check-figshare-integrity", "--fix-duplicates", "--dry-run"])
+
+    assert exc.value.code == 1
+    assert fake_figshare.deleted_file_ids == []
+    out = capsys.readouterr().out
+    assert "DUP-STUB" in out
+    assert f"would delete id {stub_id} (dry run)" in out
+
+
 # ---------------------------------------------------------------------------
 # --check-figshare-upload: public-reachability check + git command printout
 # ---------------------------------------------------------------------------
